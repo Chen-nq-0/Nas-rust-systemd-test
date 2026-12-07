@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Rust NAS</title>
+    <link data-trunk rel="rust" data-bin="nas-web" data-bindgen-target="web" data-wasm-opt="0">
+    <link data-trunk rel="copy-file" href="assets/fonts/IBM-Plex-Sans-OFL.txt">
+    <link data-trunk rel="copy-file" href="assets/fonts/Noto-Sans-SC-OFL.txt">
+    <style>
+      html, body {
+        height: 100%;
+        margin: 0;
+      }
+      body {
+        background: #f5f7fa;
+        color: #192230;
+        font-family: system-ui, sans-serif;
+      }
+      body > p, noscript p {
+        margin: 0;
+        padding: 1rem;
+      }
+      .nas-visually-hidden {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        margin: -1px;
+        padding: 0;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+        border: 0;
+      }
+      .nas-canvas-control, #nas-input-outline {
+        position: fixed;
+        padding: 0;
+        border: 0;
+        background: transparent;
+        pointer-events: none;
+        z-index: 1;
+      }
+      .nas-row-action {
+        position: fixed;
+        padding: 0;
+        border: 0;
+        margin: 0;
+        background: transparent;
+        color: transparent;
+        font-size: 0;
+        cursor: pointer;
+        z-index: 2;
+      }
+      .nas-row-action:focus-visible {
+        outline: 3px solid #2456be;
+        outline-offset: 2px;
+        border-radius: 3px;
+      }
+      .nas-canvas-control:focus-visible,
+      body:has(#nas-ime:focus) #nas-input-outline {
+        outline: 3px solid #2456be;
+        outline-offset: 2px;
+        border-radius: 3px;
+      }
+    </style>
+  </head>
+  <body>
+    <p id="startup-status" role="status">正在初始化 Rust NAS…</p>
+    <noscript><p>请启用浏览器脚本以加载 Rust NAS 的 WebAssembly。</p></noscript>
+  </body>
+</html>

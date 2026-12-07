@@ -1,0 +1,9 @@
+ALTER TABLE users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0;
+
+ALTER TABLE sessions ADD COLUMN source_ip TEXT;
+
+CREATE TABLE login_throttle (
+    key TEXT NOT NULL PRIMARY KEY,
+    failures INTEGER NOT NULL,
+    window_start INTEGER NOT NULL
+) STRICT;

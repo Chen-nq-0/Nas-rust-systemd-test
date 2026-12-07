@@ -1,0 +1,16 @@
+# 构建产物
+/target/
+/crates/nas-web/dist/
+/acceptance/*/target/
+/acceptance/**/target/
+
+# 运行时数据（含会话、审计与密码摘要，绝不入库）
+/.nasd/
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal
+
+# 本机配置与凭据
+.env
+*.pem
+*.key

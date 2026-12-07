@@ -1,0 +1,11 @@
+[package]
+name = "m0-transfer-fixture"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+axum = { version = "=0.8.9", default-features = false, features = ["http1", "tokio"] }
+futures-util = { version = "=0.3.34", default-features = false }
+tokio = { version = "=1.54.1", features = ["macros", "rt", "net", "time"] }
+tower-http = { version = "=0.7.1", features = ["fs"] }

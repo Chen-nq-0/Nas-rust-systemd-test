@@ -1,0 +1,1340 @@
+//! NAS 主服务的 HTTP 路由、响应和 OpenAPI 契约。
+
+mod access;
+mod audit;
+mod auth;
+mod error;
+mod jobs;
+mod system;
+mod users;
+
+use std::{
+    net::{IpAddr, SocketAddr},
+    path::PathBuf,
+    time::Duration,
+};
+
+use axum::{
+    Json, Router,
+    extract::{Request, State},
+    http::{HeaderMap, Method, header::HOST, header::ORIGIN},
+    middleware::{self, Next},
+    response::Response,
+    routing::{delete, get, patch, post},
+};
+use nas_protocol::{
+    AUDIT_PATH, AuditEventSummary, AuditOutcome, AuditResponse, AuthStatusResponse,
+    BootstrapRequest, ChangePasswordRequest, CreateJobRequest, CreateUserRequest, ErrorCode,
+    ErrorDetail, ErrorResponse, HEALTH_PATH, HealthResponse, HealthStatus, JobState, JobSummary,
+    JobsResponse, LoginRequest, PruneAuditRequest, PruneAuditResponse, RevokedSessionsResponse,
+    SessionInfo, SessionResponse, SessionsResponse, USERS_PATH, UpdateUserRequest, UserRole,
+    UserSummary, UsersResponse,
+};
+use sqlx::SqlitePool;
+use utoipa::{
+    Modify, OpenApi,
+    openapi::{
+        OpenApi as OpenApiSchema,
+        security::{ApiKey, ApiKeyValue, SecurityScheme},
+    },
+};
+
+use self::error::ApiError;
+
+pub use self::audit::prune_audit_events;
+pub use self::jobs::recover_interrupted_jobs;
+
+const API_PREFIX: &str = "/api/v1";
+pub const OPENAPI_PATH: &str = "/api/v1/openapi.json";
+
+#[derive(Clone)]
+struct ApiState {
+    version: &'static str,
+    database: SqlitePool,
+    events: tokio::sync::broadcast::Sender<JobSummary>,
+    privd_socket: Option<PathBuf>,
+    trusted_proxies: Vec<ipnet::IpNet>,
+}
+
+impl ApiState {
+    /// 解析请求来源：直连对端可信时，按 `X-Forwarded-For` 从右向左
+    /// 找到第一个非可信地址，作为真实客户端。
+    fn client_ip(&self, peer: SocketAddr, headers: &HeaderMap) -> IpAddr {
+        resolve_client_ip(peer, headers, &self.trusted_proxies)
+    }
+}
+
+fn resolve_client_ip(peer: SocketAddr, headers: &HeaderMap, trusted: &[ipnet::IpNet]) -> IpAddr {
+    let peer_ip = peer.ip();
+    if !trusted.iter().any(|net| net.contains(&peer_ip)) {
+        return peer_ip;
+    }
+    let Some(value) = headers.get("x-forwarded-for") else {
+        return peer_ip;
+    };
+    let Ok(text) = value.to_str() else {
+        return peer_ip;
+    };
+    let mut current = peer_ip;
+    for entry in text.rsplit(',').map(str::trim) {
+        let Ok(ip) = entry.parse::<IpAddr>() else {
+            break;
+        };
+        if !trusted.iter().any(|net| net.contains(&current)) {
+            break;
+        }
+        current = ip;
+    }
+    current
+}
+
+pub fn router(version: &'static str, database: SqlitePool) -> Router {
+    router_with_privd(version, database, None, Vec::new())
+}
+
+pub fn router_with_privd(
+    version: &'static str,
+    database: SqlitePool,
+    privd_socket: Option<PathBuf>,
+    trusted_proxies: Vec<ipnet::IpNet>,
+) -> Router {
+    let (events, _) = tokio::sync::broadcast::channel(64);
+    let state = ApiState {
+        version,
+        database,
+        events,
+        privd_socket,
+        trusted_proxies,
+    };
+    let protected = Router::new()
+        .route(
+            USERS_PATH.trim_start_matches(API_PREFIX),
+            get(users::list).post(users::create),
+        )
+        .route(AUDIT_PATH.trim_start_matches(API_PREFIX), get(audit::list))
+        .route("/audit/prune", post(audit::prune))
+        .route("/jobs", get(jobs::list).post(jobs::create))
+        .route("/jobs/{id}", get(jobs::get))
+        .route("/jobs/{id}/cancel", post(jobs::cancel))
+        .route("/events", get(jobs::events))
+        .route(
+            "/auth/sessions",
+            get(auth::sessions).delete(auth::revoke_other_sessions),
+        )
+        .route("/auth/sessions/{id}", delete(auth::revoke_session))
+        .route("/auth/password", post(auth::change_password))
+        .route("/users/{id}", patch(users::update).delete(users::delete))
+        .route("/system/services/{unit}", get(system::service_status))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            access::require_session,
+        ));
+    let api = Router::new()
+        .route("/health", get(health))
+        .route("/openapi.json", get(openapi))
+        .route("/auth/status", get(auth::status))
+        .route("/auth/bootstrap", post(auth::bootstrap))
+        .route("/auth/login", post(auth::login))
+        .route("/auth/logout", post(auth::logout))
+        .route("/auth/me", get(auth::me))
+        .merge(protected)
+        .fallback(|| async { ApiError::NotFound })
+        .method_not_allowed_fallback(|| async { ApiError::MethodNotAllowed })
+        .layer(middleware::from_fn(same_origin_guard))
+        .with_state(state);
+    Router::new().nest(API_PREFIX, api)
+}
+
+/// 浏览器发起的写请求必须与 Host 同源，兜住 Cookie 会话的 CSRF 风险。
+async fn same_origin_guard(request: Request, next: Next) -> Result<Response, ApiError> {
+    let unsafe_method = matches!(
+        *request.method(),
+        Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+    );
+    if unsafe_method && let Some(origin) = request.headers().get(ORIGIN) {
+        let origin = origin
+            .to_str()
+            .map_err(|_| ApiError::Forbidden("无法识别的请求来源"))?;
+        let origin_host = origin_host(origin).ok_or(ApiError::Forbidden("无法识别的请求来源"))?;
+        let host = request
+            .headers()
+            .get(HOST)
+            .and_then(|value| value.to_str().ok())
+            .ok_or(ApiError::Forbidden("请求缺少主机信息"))?;
+        if !origin_host.eq_ignore_ascii_case(host) {
+            return Err(ApiError::Forbidden("跨源请求被拒绝"));
+        }
+    }
+    Ok(next.run(request).await)
+}
+
+fn origin_host(origin: &str) -> Option<&str> {
+    let rest = origin
+        .strip_prefix("http://")
+        .or_else(|| origin.strip_prefix("https://"))?;
+    let host = rest.split('/').next()?;
+    (!host.is_empty()).then_some(host)
+}
+
+#[utoipa::path(
+    get,
+    path = HEALTH_PATH,
+    responses(
+        (status = 200, description = "主服务已就绪", body = HealthResponse),
+        (status = 503, description = "SQLite 暂不可用", body = ErrorResponse),
+    )
+)]
+async fn health(State(state): State<ApiState>) -> Result<Json<HealthResponse>, ApiError> {
+    match tokio::time::timeout(
+        Duration::from_secs(2),
+        sqlx::query("SELECT 1").execute(&state.database),
+    )
+    .await
+    {
+        Ok(Ok(_)) => {
+            return Ok(Json(HealthResponse {
+                status: HealthStatus::Ok,
+                version: state.version.to_owned(),
+            }));
+        }
+        Ok(Err(error)) => tracing::warn!(error = %error, "SQLite 健康检查失败"),
+        Err(_) => tracing::warn!("SQLite 健康检查超时"),
+    }
+    Err(ApiError::DatabaseUnavailable)
+}
+
+#[derive(OpenApi)]
+#[openapi(
+    info(title = "Rust NAS API"),
+    paths(
+        health,
+        auth::status,
+        auth::bootstrap,
+        auth::login,
+        auth::logout,
+        auth::me,
+        auth::sessions,
+        auth::revoke_session,
+        auth::revoke_other_sessions,
+        auth::change_password,
+        users::list,
+        users::create,
+        users::update,
+        users::delete,
+        audit::list,
+        audit::prune,
+        jobs::list,
+        jobs::create,
+        jobs::get,
+        jobs::cancel,
+        jobs::events,
+        system::service_status,
+    ),
+    components(
+        schemas(
+            HealthResponse,
+            HealthStatus,
+            AuthStatusResponse,
+            BootstrapRequest,
+            LoginRequest,
+            SessionResponse,
+            CreateUserRequest,
+            UsersResponse,
+            UpdateUserRequest,
+            SessionInfo,
+            SessionsResponse,
+            RevokedSessionsResponse,
+            ChangePasswordRequest,
+            AuditEventSummary,
+            AuditResponse,
+            PruneAuditRequest,
+            PruneAuditResponse,
+            AuditOutcome,
+            CreateJobRequest,
+            JobsResponse,
+            JobSummary,
+            JobState,
+            UserSummary,
+            UserRole,
+            ErrorResponse,
+            ErrorDetail,
+            ErrorCode,
+        )
+    ),
+    modifiers(&CookieSecurityScheme)
+)]
+struct ApiDoc;
+
+/// 声明 Cookie 会话的安全方案，供 OpenAPI 客户端了解鉴权方式。
+struct CookieSecurityScheme;
+
+impl Modify for CookieSecurityScheme {
+    fn modify(&self, openapi: &mut OpenApiSchema) {
+        let components = openapi.components.get_or_insert_with(Default::default);
+        components.add_security_scheme(
+            "cookieAuth",
+            SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::new("nas_session"))),
+        );
+    }
+}
+
+async fn openapi() -> Json<utoipa::openapi::OpenApi> {
+    Json(ApiDoc::openapi())
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::{
+        body::{Body, to_bytes},
+        http::{HeaderValue, Request, StatusCode, header},
+    };
+    use std::net::SocketAddr;
+
+    use axum::extract::connect_info::MockConnectInfo;
+    use nas_protocol::{
+        AUTH_BOOTSTRAP_PATH, AUTH_LOGIN_PATH, AUTH_LOGOUT_PATH, AUTH_ME_PATH, AUTH_PASSWORD_PATH,
+        AUTH_SESSIONS_PATH, AUTH_STATUS_PATH, EVENTS_PATH, JOB_KIND_DATABASE_OPTIMIZE, JOBS_PATH,
+        SessionsResponse,
+    };
+    use serde_json::json;
+    use sqlx::sqlite::SqlitePoolOptions;
+    use tower::ServiceExt;
+
+    use super::*;
+
+    const ADMIN_PASSWORD: &str = "correct-horse-battery";
+
+    async fn app() -> Result<(Router, SqlitePool), Box<dyn std::error::Error>> {
+        let database = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await?;
+        sqlx::migrate!("../../migrations").run(&database).await?;
+        let app = router("0.1.0", database.clone())
+            .layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
+        Ok((app, database))
+    }
+
+    fn json_request(method: Method, path: &str, body: serde_json::Value) -> Request<Body> {
+        Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("测试请求应可构造")
+    }
+
+    fn bootstrap_request(username: &str, password: &str) -> Request<Body> {
+        json_request(
+            Method::POST,
+            AUTH_BOOTSTRAP_PATH,
+            json!({ "username": username, "password": password }),
+        )
+    }
+
+    fn login_request(username: &str, password: &str) -> Request<Body> {
+        json_request(
+            Method::POST,
+            AUTH_LOGIN_PATH,
+            json!({ "username": username, "password": password }),
+        )
+    }
+
+    fn session_cookie(response: &axum::http::Response<Body>) -> String {
+        response.headers()[header::SET_COOKIE]
+            .to_str()
+            .expect("Cookie 应为可见字符")
+            .split(';')
+            .next()
+            .expect("Cookie 应包含键值")
+            .to_owned()
+    }
+
+    async fn send(app: &Router, request: Request<Body>) -> axum::http::Response<Body> {
+        app.clone().oneshot(request).await.expect("请求应完成")
+    }
+
+    async fn error_code(response: axum::http::Response<Body>) -> ErrorCode {
+        let bytes = to_bytes(response.into_body(), 4096)
+            .await
+            .expect("错误响应应可读取");
+        serde_json::from_slice::<ErrorResponse>(&bytes)
+            .expect("错误响应应为 JSON")
+            .error
+            .code
+    }
+
+    #[test]
+    fn forwarded_for_uses_only_trusted_proxies() {
+        let trusted: Vec<ipnet::IpNet> = vec![
+            "127.0.0.1/32".parse().expect("测试地址应有效"),
+            "10.0.0.0/24".parse().expect("测试网段应有效"),
+        ];
+        let local = SocketAddr::from(([127, 0, 0, 1], 40000));
+        let mut headers = HeaderMap::new();
+        assert_eq!(resolve_client_ip(local, &headers, &trusted), local.ip());
+
+        headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("203.0.113.7, 10.0.0.5"),
+        );
+        assert_eq!(
+            resolve_client_ip(local, &headers, &trusted),
+            IpAddr::from([203, 0, 113, 7])
+        );
+
+        headers.insert("x-forwarded-for", HeaderValue::from_static("not-an-ip"));
+        assert_eq!(resolve_client_ip(local, &headers, &trusted), local.ip());
+
+        headers.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.7"));
+        let untrusted = SocketAddr::from(([192, 168, 1, 10], 1234));
+        assert_eq!(
+            resolve_client_ip(untrusted, &headers, &trusted),
+            untrusted.ip(),
+            "非可信直连必须忽略 X-Forwarded-For"
+        );
+    }
+
+    #[tokio::test]
+    async fn forwarded_for_applies_to_sessions_and_audit() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let database = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await?;
+        sqlx::migrate!("../../migrations").run(&database).await?;
+        let app = router_with_privd(
+            "0.1.0",
+            database.clone(),
+            None,
+            vec!["127.0.0.1/32".parse()?],
+        )
+        .layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
+
+        let mut request = bootstrap_request("admin", ADMIN_PASSWORD);
+        request
+            .headers_mut()
+            .insert("x-forwarded-for", HeaderValue::from_static("203.0.113.7"));
+        let response = send(&app, request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let cookie = session_cookie(&response);
+
+        let request = Request::get(AUTH_SESSIONS_PATH)
+            .header(header::COOKIE, &cookie)
+            .body(Body::empty())?;
+        let response = send(&app, request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let sessions: SessionsResponse =
+            serde_json::from_slice(&to_bytes(response.into_body(), 16384).await?)?;
+        assert!(
+            sessions
+                .sessions
+                .iter()
+                .any(|session| session.source_ip.as_deref() == Some("203.0.113.7"))
+        );
+
+        let audit: (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM audit_events \
+             WHERE action = 'auth.bootstrap' AND source_ip = '203.0.113.7'",
+        )
+        .fetch_one(&database)
+        .await?;
+        assert_eq!(audit.0, 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn health_and_openapi_expose_auth_contract() -> Result<(), Box<dyn std::error::Error>> {
+        let database = SqlitePool::connect("sqlite::memory:").await?;
+        let app = router("0.1.0", database);
+        let response = app
+            .clone()
+            .oneshot(Request::get(HEALTH_PATH).body(Body::empty())?)
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), 4096).await?;
+        assert_eq!(
+            serde_json::from_slice::<HealthResponse>(&bytes)?,
+            HealthResponse {
+                status: HealthStatus::Ok,
+                version: "0.1.0".to_owned(),
+            }
+        );
+
+        let response = app
+            .oneshot(Request::get(OPENAPI_PATH).body(Body::empty())?)
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), 131072).await?;
+        let schema: serde_json::Value = serde_json::from_slice(&bytes)?;
+        assert!(schema["paths"][HEALTH_PATH]["get"]["responses"]["200"].is_object());
+        assert!(schema["paths"][AUTH_BOOTSTRAP_PATH]["post"].is_object());
+        assert!(schema["paths"][AUTH_ME_PATH]["get"]["security"].is_array());
+        assert!(schema["components"]["securitySchemes"]["cookieAuth"].is_object());
+        assert!(schema["components"]["schemas"]["SessionResponse"].is_object());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn bootstrap_creates_admin_and_session_lifecycle_works()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (app, database) = app().await?;
+
+        let response = send(&app, Request::get(AUTH_STATUS_PATH).body(Body::empty())?).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(
+            !serde_json::from_slice::<AuthStatusResponse>(
+                &to_bytes(response.into_body(), 4096).await?
+            )?
+            .initialized
+        );
+
+        let response = send(&app, bootstrap_request("admin", ADMIN_PASSWORD)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let cookie_header = response.headers()[header::SET_COOKIE].to_str()?.to_owned();
+        assert!(cookie_header.contains("HttpOnly"));
+        assert!(cookie_header.contains("SameSite=Strict"));
+        assert!(!cookie_header.contains("Secure"));
+        let cookie = session_cookie(&response);
+        let body: SessionResponse =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await?)?;
+        assert_eq!(body.user.username, "admin");
+        assert_eq!(body.user.role, UserRole::Admin);
+        assert!(body.expires_at > 0);
+
+        let response = send(&app, Request::get(AUTH_STATUS_PATH).body(Body::empty())?).await;
+        assert!(
+            serde_json::from_slice::<AuthStatusResponse>(
+                &to_bytes(response.into_body(), 4096).await?
+            )?
+            .initialized
+        );
+
+        let response = send(&app, bootstrap_request("second", ADMIN_PASSWORD)).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(error_code(response).await, ErrorCode::Conflict);
+
+        let response = send(&app, Request::get(AUTH_ME_PATH).body(Body::empty())?).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(error_code(response).await, ErrorCode::Unauthorized);
+
+        let request = Request::get(AUTH_ME_PATH)
+            .header(header::COOKIE, &cookie)
+            .body(Body::empty())?;
+        let response = send(&app, request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: SessionResponse =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await?)?;
+        assert_eq!(body.user.username, "admin");
+
+        let request = Request::post(AUTH_LOGOUT_PATH)
+            .header(header::COOKIE, &cookie)
+            .body(Body::empty())?;
+        let response = send(&app, request).await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert!(
+            response.headers()[header::SET_COOKIE]
+                .to_str()?
+                .contains("Max-Age=0")
+        );
+
+        let request = Request::get(AUTH_ME_PATH)
+            .header(header::COOKIE, &cookie)
+            .body(Body::empty())?;
+        let response = send(&app, request).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        let (password_hash,): (String,) =
+            sqlx::query_as("SELECT password_hash FROM users WHERE username = 'admin'")
+                .fetch_one(&database)
+                .await?;
+        assert!(password_hash.starts_with("$argon2id$"));
+        assert!(!password_hash.contains(ADMIN_PASSWORD));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn login_verifies_password_and_rate_limits_repeated_failures()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (app, _database) = app().await?;
+        let response = send(&app, login_request("admin", ADMIN_PASSWORD)).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        let response = send(&app, bootstrap_request("admin", ADMIN_PASSWORD)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let response = send(&app, login_request("admin", "wrong-password-1")).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(error_code(response).await, ErrorCode::Unauthorized);
+
+        let response = send(&app, login_request("ADMIN", ADMIN_PASSWORD)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let cookie = session_cookie(&response);
+
+        let request = Request::get(AUTH_ME_PATH)
+            .header(header::COOKIE, &cookie)
+            .body(Body::empty())?;
+        assert_eq!(send(&app, request).await.status(), StatusCode::OK);
+
+        for _ in 0..5 {
+            let response = send(&app, login_request("admin", "wrong-password-1")).await;
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        }
+        let response = send(&app, login_request("admin", ADMIN_PASSWORD)).await;
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(response.headers().contains_key(header::RETRY_AFTER));
+        assert_eq!(error_code(response).await, ErrorCode::RateLimited);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn expired_session_requires_a_new_login() -> Result<(), Box<dyn std::error::Error>> {
+        let (app, database) = app().await?;
+        let response = send(&app, bootstrap_request("admin", ADMIN_PASSWORD)).await;
+        let cookie = session_cookie(&response);
+        sqlx::query("UPDATE sessions SET expires_at = 0")
+            .execute(&database)
+            .await?;
+        let request = Request::get(AUTH_ME_PATH)
+            .header(header::COOKIE, &cookie)
+            .body(Body::empty())?;
+        let response = send(&app, request).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sessions")
+            .fetch_one(&database)
+            .await?;
+        assert_eq!(remaining, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cross_origin_writes_are_rejected() -> Result<(), Box<dyn std::error::Error>> {
+        let (app, _database) = app().await?;
+        let request = Request::post(AUTH_LOGIN_PATH)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::HOST, "nas.local:8080")
+            .header(header::ORIGIN, "http://evil.example")
+            .body(Body::from(
+                json!({ "username": "admin", "password": "whatever-long" }).to_string(),
+            ))?;
+        let response = send(&app, request).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(error_code(response).await, ErrorCode::Forbidden);
+
+        let request = Request::post(AUTH_LOGIN_PATH)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::HOST, "nas.local:8080")
+            .header(header::ORIGIN, "null")
+            .body(Body::from(
+                json!({ "username": "admin", "password": "whatever-long" }).to_string(),
+            ))?;
+        assert_eq!(send(&app, request).await.status(), StatusCode::FORBIDDEN);
+
+        let request = Request::post(AUTH_LOGIN_PATH)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::HOST, "nas.local:8080")
+            .header(header::ORIGIN, "http://nas.local:8080")
+            .body(Body::from(
+                json!({ "username": "admin", "password": "whatever-long" }).to_string(),
+            ))?;
+        assert_eq!(send(&app, request).await.status(), StatusCode::UNAUTHORIZED);
+
+        let request = Request::get(AUTH_STATUS_PATH)
+            .header(header::ORIGIN, "http://evil.example")
+            .body(Body::empty())?;
+        assert_eq!(send(&app, request).await.status(), StatusCode::OK);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn bootstrap_validates_username_and_password() -> Result<(), Box<dyn std::error::Error>> {
+        let (app, _database) = app().await?;
+        for (username, password) in [
+            ("ab", ADMIN_PASSWORD),
+            ("管理员", ADMIN_PASSWORD),
+            ("admin", "short"),
+            ("admin", "          "),
+        ] {
+            let response = send(&app, bootstrap_request(username, password)).await;
+            assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(error_code(response).await, ErrorCode::Validation);
+        }
+        let response = send(&app, bootstrap_request("nas-admin", ADMIN_PASSWORD)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unavailable_database_returns_503() -> Result<(), Box<dyn std::error::Error>> {
+        let database = SqlitePool::connect("sqlite::memory:").await?;
+        let app = router("0.1.0", database.clone());
+        database.close().await;
+        let response = app
+            .oneshot(Request::get(HEALTH_PATH).body(Body::empty())?)
+            .await?;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let bytes = to_bytes(response.into_body(), 4096).await?;
+        let error: ErrorResponse = serde_json::from_slice(&bytes)?;
+        assert_eq!(error.error.code, ErrorCode::ServiceUnavailable);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unknown_api_and_wrong_method_return_json() -> Result<(), Box<dyn std::error::Error>> {
+        let database = SqlitePool::connect("sqlite::memory:").await?;
+        let app = router("0.1.0", database);
+        let cases = [
+            (
+                Request::get("/api/v1/unknown"),
+                StatusCode::NOT_FOUND,
+                ErrorCode::NotFound,
+            ),
+            (
+                Request::post(HEALTH_PATH),
+                StatusCode::METHOD_NOT_ALLOWED,
+                ErrorCode::MethodNotAllowed,
+            ),
+        ];
+        for (request, status, code) in cases {
+            let response = app.clone().oneshot(request.body(Body::empty())?).await?;
+            assert_eq!(response.status(), status);
+            let bytes = to_bytes(response.into_body(), 4096).await?;
+            assert_eq!(
+                serde_json::from_slice::<ErrorResponse>(&bytes)?.error.code,
+                code
+            );
+        }
+        Ok(())
+    }
+
+    fn authed_json_request(
+        method: Method,
+        path: &str,
+        cookie: &str,
+        body: serde_json::Value,
+    ) -> Request<Body> {
+        Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::COOKIE, cookie)
+            .body(Body::from(body.to_string()))
+            .expect("测试请求应可构造")
+    }
+
+    #[tokio::test]
+    async fn role_based_access_is_enforced() -> Result<(), Box<dyn std::error::Error>> {
+        let (app, _database) = app().await?;
+        let anonymous_create = json_request(
+            Method::POST,
+            USERS_PATH,
+            json!({ "username": "reader", "password": "readonly-pass-123", "role": "readonly" }),
+        );
+        assert_eq!(
+            send(&app, anonymous_create).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            send(&app, Request::get(USERS_PATH).body(Body::empty())?)
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        let response = send(&app, bootstrap_request("admin", ADMIN_PASSWORD)).await;
+        let admin_cookie = session_cookie(&response);
+
+        let request = authed_json_request(
+            Method::POST,
+            USERS_PATH,
+            &admin_cookie,
+            json!({ "username": "reader", "password": "readonly-pass-123", "role": "readonly" }),
+        );
+        let response = send(&app, request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let created: UserSummary =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await?)?;
+        assert_eq!(created.role, UserRole::Readonly);
+
+        let request = authed_json_request(
+            Method::POST,
+            USERS_PATH,
+            &admin_cookie,
+            json!({ "username": "reader", "password": "readonly-pass-123", "role": "readonly" }),
+        );
+        let response = send(&app, request).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+
+        let request = authed_json_request(
+            Method::POST,
+            USERS_PATH,
+            &admin_cookie,
+            json!({ "username": "operator", "password": "operator-pass-123", "role": "user" }),
+        );
+        assert_eq!(send(&app, request).await.status(), StatusCode::OK);
+
+        let request = Request::get(USERS_PATH)
+            .header(header::COOKIE, &admin_cookie)
+            .body(Body::empty())?;
+        let response = send(&app, request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let users: UsersResponse =
+            serde_json::from_slice(&to_bytes(response.into_body(), 8192).await?)?;
+        assert_eq!(users.users.len(), 3);
+
+        let response = send(&app, login_request("reader", "readonly-pass-123")).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let reader_cookie = session_cookie(&response);
+        let request = Request::get(USERS_PATH)
+            .header(header::COOKIE, &reader_cookie)
+            .body(Body::empty())?;
+        assert_eq!(send(&app, request).await.status(), StatusCode::FORBIDDEN);
+        let request = authed_json_request(
+            Method::POST,
+            USERS_PATH,
+            &reader_cookie,
+            json!({ "username": "intruder", "password": "intruder-pass-123", "role": "admin" }),
+        );
+        assert_eq!(send(&app, request).await.status(), StatusCode::FORBIDDEN);
+
+        let response = send(&app, login_request("operator", "operator-pass-123")).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let operator_cookie = session_cookie(&response);
+        let request = authed_json_request(
+            Method::POST,
+            USERS_PATH,
+            &operator_cookie,
+            json!({ "username": "intruder", "password": "intruder-pass-123", "role": "admin" }),
+        );
+        assert_eq!(send(&app, request).await.status(), StatusCode::FORBIDDEN);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn audit_records_track_operations_and_stay_admin_only()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (app, _database) = app().await?;
+        let response = send(&app, bootstrap_request("admin", ADMIN_PASSWORD)).await;
+        let admin_cookie = session_cookie(&response);
+
+        let request = authed_json_request(
+            Method::POST,
+            USERS_PATH,
+            &admin_cookie,
+            json!({ "username": "reader", "password": "readonly-pass-123", "role": "readonly" }),
+        );
+        assert_eq!(send(&app, request).await.status(), StatusCode::OK);
+
+        let response = send(&app, login_request("admin", "wrong-password-1")).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        let response = send(&app, login_request("admin", ADMIN_PASSWORD)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let login_cookie = session_cookie(&response);
+        let request = Request::post(AUTH_LOGOUT_PATH)
+            .header(header::COOKIE, &login_cookie)
+            .body(Body::empty())?;
+        assert_eq!(send(&app, request).await.status(), StatusCode::NO_CONTENT);
+
+        let request = Request::get(AUDIT_PATH)
+            .header(header::COOKIE, &admin_cookie)
+            .body(Body::empty())?;
+        let response = send(&app, request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 32768).await?;
+        let text = String::from_utf8(body.to_vec())?;
+        assert!(!text.contains(ADMIN_PASSWORD));
+        assert!(!text.contains("wrong-password"));
+        let audit: AuditResponse = serde_json::from_slice(&body)?;
+        let actions: Vec<&str> = audit
+            .events
+            .iter()
+            .map(|event| event.action.as_str())
+            .collect();
+        for expected in ["auth.bootstrap", "user.create", "auth.login", "auth.logout"] {
+            assert!(actions.contains(&expected), "缺少 {expected}");
+        }
+        assert!(
+            audit
+                .events
+                .iter()
+                .any(|event| event.action == "auth.login" && event.outcome == AuditOutcome::Failure)
+        );
+        assert!(
+            audit
+                .events
+                .iter()
+                .any(|event| event.action == "auth.logout")
+        );
+
+        let request = Request::get(format!("{AUDIT_PATH}?limit=2"))
+            .header(header::COOKIE, &admin_cookie)
+            .body(Body::empty())?;
+        let response = send(&app, request).await;
+        let page: AuditResponse =
+            serde_json::from_slice(&to_bytes(response.into_body(), 8192).await?)?;
+        assert_eq!(page.events.len(), 2);
+        assert!(page.next_before.is_some());
+
+        let response = send(&app, login_request("reader", "readonly-pass-123")).await;
+        let reader_cookie = session_cookie(&response);
+        let request = Request::get(AUDIT_PATH)
+            .header(header::COOKIE, &reader_cookie)
+            .body(Body::empty())?;
+        assert_eq!(send(&app, request).await.status(), StatusCode::FORBIDDEN);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn jobs_run_real_maintenance_and_stream_events() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use tokio_stream::StreamExt;
+
+        let (app, _database) = app().await?;
+        assert_eq!(
+            send(&app, Request::get(JOBS_PATH).body(Body::empty())?)
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let response = send(&app, bootstrap_request("admin", ADMIN_PASSWORD)).await;
+        let admin_cookie = session_cookie(&response);
+
+        let request = authed_json_request(
+            Method::POST,
+            JOBS_PATH,
+            &admin_cookie,
+            json!({ "kind": "shell.exec" }),
+        );
+        let response = send(&app, request).await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(error_code(response).await, ErrorCode::Validation);
+
+        let sse_request = Request::get(EVENTS_PATH)
+            .header(header::COOKIE, &admin_cookie)
+            .body(Body::empty())?;
+        let sse_response = send(&app, sse_request).await;
+        assert_eq!(sse_response.status(), StatusCode::OK);
+        assert!(
+            sse_response.headers()[header::CONTENT_TYPE]
+                .to_str()?
+                .starts_with("text/event-stream")
+        );
+        let mut stream = sse_response.into_body().into_data_stream();
+
+        let request = authed_json_request(
+            Method::POST,
+            JOBS_PATH,
+            &admin_cookie,
+            json!({ "kind": JOB_KIND_DATABASE_OPTIMIZE }),
+        );
+        let response = send(&app, request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let created: JobSummary =
+            serde_json::from_slice(&to_bytes(response.into_body(), 8192).await?)?;
+        assert_eq!(created.state, JobState::Queued);
+
+        let chunk = tokio::time::timeout(Duration::from_secs(3), stream.next())
+            .await?
+            .expect("应收到 SSE 数据块")?;
+        let text = String::from_utf8_lossy(&chunk);
+        assert!(text.contains("event: job"), "实际事件：{text}");
+        assert!(text.contains("database.optimize"));
+
+        let mut job = created;
+        for _ in 0..200 {
+            if matches!(
+                job.state,
+                JobState::Succeeded | JobState::Failed | JobState::Cancelled
+            ) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            let request = Request::get(format!("{JOBS_PATH}/{}", job.id))
+                .header(header::COOKIE, &admin_cookie)
+                .body(Body::empty())?;
+            let response = send(&app, request).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            job = serde_json::from_slice(&to_bytes(response.into_body(), 8192).await?)?;
+        }
+        assert_eq!(job.state, JobState::Succeeded);
+        assert_eq!(job.progress, 100);
+        assert!(job.finished_at.is_some());
+
+        let request = Request::post(format!("{JOBS_PATH}/{}/cancel", job.id))
+            .header(header::COOKIE, &admin_cookie)
+            .body(Body::empty())?;
+        assert_eq!(send(&app, request).await.status(), StatusCode::CONFLICT);
+
+        let request = Request::get(JOBS_PATH)
+            .header(header::COOKIE, &admin_cookie)
+            .body(Body::empty())?;
+        let response = send(&app, request).await;
+        let jobs: JobsResponse =
+            serde_json::from_slice(&to_bytes(response.into_body(), 16384).await?)?;
+        assert!(jobs.jobs.iter().any(|item| item.id == job.id));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn audit_retention_prunes_only_old_events() -> Result<(), Box<dyn std::error::Error>> {
+        let (_app, database) = app().await?;
+        let now = crate::auth::session::unix_now();
+        for occurred_at in [now - 100 * 86_400, now - 10 * 86_400] {
+            sqlx::query(
+                "INSERT INTO audit_events (occurred_at, actor_name, action, outcome) \
+                 VALUES (?1, 'system', 'test.retention', 'success')",
+            )
+            .bind(occurred_at)
+            .execute(&database)
+            .await?;
+        }
+        assert_eq!(prune_audit_events(&database, 90).await?, 1);
+        let remaining: (i64,) =
+            sqlx::query_as("SELECT COUNT(*) FROM audit_events WHERE action = 'test.retention'")
+                .fetch_one(&database)
+                .await?;
+        assert_eq!(remaining.0, 1);
+        let fresh: (i64,) =
+            sqlx::query_as("SELECT occurred_at FROM audit_events WHERE action = 'test.retention'")
+                .fetch_one(&database)
+                .await?;
+        assert_eq!(fresh.0, now - 10 * 86_400);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn startup_marks_interrupted_jobs_as_failed() -> Result<(), Box<dyn std::error::Error>> {
+        let (_app, database) = app().await?;
+        for (id, state, progress) in [
+            ("job-running", "running", 40),
+            ("job-queued", "queued", 0),
+            ("job-done", "succeeded", 100),
+        ] {
+            sqlx::query(
+                "INSERT INTO jobs (id, kind, state, progress, created_at) \
+                 VALUES (?1, ?2, ?3, ?4, 1700000000)",
+            )
+            .bind(id)
+            .bind(JOB_KIND_DATABASE_OPTIMIZE)
+            .bind(state)
+            .bind(progress)
+            .execute(&database)
+            .await?;
+        }
+        assert_eq!(recover_interrupted_jobs(&database).await?, 2);
+
+        let rows: Vec<(String, String, Option<String>, Option<i64>)> = sqlx::query_as(
+            "SELECT id, state, error, finished_at FROM jobs \
+             WHERE id IN ('job-running', 'job-queued') ORDER BY id",
+        )
+        .fetch_all(&database)
+        .await?;
+        assert_eq!(rows.len(), 2);
+        for (id, state, error, finished_at) in rows {
+            assert_eq!(state, "failed", "{id} 应标记为失败");
+            assert!(error.unwrap_or_default().contains("服务重启"));
+            assert!(finished_at.is_some());
+        }
+
+        let done: (String, Option<String>) =
+            sqlx::query_as("SELECT state, error FROM jobs WHERE id = 'job-done'")
+                .fetch_one(&database)
+                .await?;
+        assert_eq!(done.0, "succeeded");
+        assert!(done.1.is_none());
+
+        let audit: (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM audit_events WHERE action = 'job.recover' AND actor_name = 'system'",
+        )
+        .fetch_one(&database)
+        .await?;
+        assert_eq!(audit.0, 1);
+
+        assert_eq!(recover_interrupted_jobs(&database).await?, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn privileged_service_status_requires_privd_and_valid_units()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (app, _database) = app().await?;
+        assert_eq!(
+            send(
+                &app,
+                Request::get("/api/v1/system/services/ssh.service").body(Body::empty())?,
+            )
+            .await
+            .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let response = send(&app, bootstrap_request("admin", ADMIN_PASSWORD)).await;
+        let admin_cookie = session_cookie(&response);
+
+        let request = Request::get("/api/v1/system/services/-bad")
+            .header(header::COOKIE, &admin_cookie)
+            .body(Body::empty())?;
+        let response = send(&app, request).await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(error_code(response).await, ErrorCode::Validation);
+
+        let request = Request::get("/api/v1/system/services/ssh.service")
+            .header(header::COOKIE, &admin_cookie)
+            .body(Body::empty())?;
+        let response = send(&app, request).await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sessions_and_password_changes_revoke_old_credentials()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (app, _database) = app().await?;
+        let response = send(&app, bootstrap_request("admin", ADMIN_PASSWORD)).await;
+        let first_cookie = session_cookie(&response);
+        let response = send(&app, login_request("admin", ADMIN_PASSWORD)).await;
+        let second_cookie = session_cookie(&response);
+
+        let request = Request::get(AUTH_SESSIONS_PATH)
+            .header(header::COOKIE, &first_cookie)
+            .body(Body::empty())?;
+        let response = send(&app, request).await;
+        let sessions: SessionsResponse =
+            serde_json::from_slice(&to_bytes(response.into_body(), 8192).await?)?;
+        assert_eq!(sessions.sessions.len(), 2);
+        assert_eq!(
+            sessions.sessions.iter().filter(|item| item.current).count(),
+            1
+        );
+        assert!(
+            sessions
+                .sessions
+                .iter()
+                .all(|item| item.source_ip.as_deref() == Some("127.0.0.1"))
+        );
+
+        let request = Request::delete(AUTH_SESSIONS_PATH)
+            .header(header::COOKIE, &first_cookie)
+            .body(Body::empty())?;
+        let response = send(&app, request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let revoked: RevokedSessionsResponse =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await?)?;
+        assert_eq!(revoked.revoked, 1);
+        let request = Request::get(AUTH_ME_PATH)
+            .header(header::COOKIE, &second_cookie)
+            .body(Body::empty())?;
+        assert_eq!(send(&app, request).await.status(), StatusCode::UNAUTHORIZED);
+
+        let request = authed_json_request(
+            Method::POST,
+            AUTH_PASSWORD_PATH,
+            &first_cookie,
+            json!({ "current_password": "wrong-password-1", "new_password": "new-admin-pass-456" }),
+        );
+        assert_eq!(send(&app, request).await.status(), StatusCode::FORBIDDEN);
+
+        let request = authed_json_request(
+            Method::POST,
+            AUTH_PASSWORD_PATH,
+            &first_cookie,
+            json!({ "current_password": ADMIN_PASSWORD, "new_password": "new-admin-pass-456" }),
+        );
+        assert_eq!(send(&app, request).await.status(), StatusCode::NO_CONTENT);
+        let response = send(&app, login_request("admin", ADMIN_PASSWORD)).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let response = send(&app, login_request("admin", "new-admin-pass-456")).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let request = Request::get(AUTH_ME_PATH)
+            .header(header::COOKIE, &first_cookie)
+            .body(Body::empty())?;
+        assert_eq!(send(&app, request).await.status(), StatusCode::OK);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn admins_can_disable_update_and_delete_users() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let (app, _database) = app().await?;
+        let response = send(&app, bootstrap_request("admin", ADMIN_PASSWORD)).await;
+        let admin_cookie = session_cookie(&response);
+
+        let request = authed_json_request(
+            Method::POST,
+            USERS_PATH,
+            &admin_cookie,
+            json!({ "username": "reader", "password": "readonly-pass-123", "role": "readonly" }),
+        );
+        let response = send(&app, request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let reader: UserSummary =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await?)?;
+
+        let response = send(&app, login_request("reader", "readonly-pass-123")).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let reader_cookie = session_cookie(&response);
+
+        let request = authed_json_request(
+            Method::PATCH,
+            &format!("{USERS_PATH}/{}", reader.id),
+            &admin_cookie,
+            json!({ "disabled": true }),
+        );
+        let response = send(&app, request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let updated: UserSummary =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await?)?;
+        assert!(updated.disabled);
+        let request = Request::get(AUTH_ME_PATH)
+            .header(header::COOKIE, &reader_cookie)
+            .body(Body::empty())?;
+        assert_eq!(send(&app, request).await.status(), StatusCode::UNAUTHORIZED);
+        let response = send(&app, login_request("reader", "readonly-pass-123")).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+        let request = authed_json_request(
+            Method::PATCH,
+            &format!("{USERS_PATH}/{}", reader.id),
+            &admin_cookie,
+            json!({ "disabled": false, "role": "user" }),
+        );
+        assert_eq!(send(&app, request).await.status(), StatusCode::OK);
+        let response = send(&app, login_request("reader", "readonly-pass-123")).await;
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let request = authed_json_request(
+            Method::PATCH,
+            &format!("{USERS_PATH}/{}", reader.id),
+            &admin_cookie,
+            json!({ "role": "user" }),
+        );
+        assert_eq!(send(&app, request).await.status(), StatusCode::OK);
+
+        let request = Request::delete(format!("{USERS_PATH}/{}", reader.id))
+            .header(header::COOKIE, &admin_cookie)
+            .body(Body::empty())?;
+        assert_eq!(send(&app, request).await.status(), StatusCode::NO_CONTENT);
+        let response = send(&app, login_request("reader", "readonly-pass-123")).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        let request = authed_json_request(
+            Method::PATCH,
+            &format!("{USERS_PATH}/{}", reader.id),
+            &admin_cookie,
+            json!({ "disabled": true }),
+        );
+        assert_eq!(send(&app, request).await.status(), StatusCode::NOT_FOUND);
+
+        let request = Request::delete(format!("{USERS_PATH}/{}", "missing"))
+            .header(header::COOKIE, &admin_cookie)
+            .body(Body::empty())?;
+        assert_eq!(send(&app, request).await.status(), StatusCode::NOT_FOUND);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn last_admin_and_self_protections_are_enforced() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let (app, _database) = app().await?;
+        let response = send(&app, bootstrap_request("admin", ADMIN_PASSWORD)).await;
+        let admin_cookie = session_cookie(&response);
+        let me: SessionResponse =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await?)?;
+
+        let request = authed_json_request(
+            Method::PATCH,
+            &format!("{USERS_PATH}/{}", me.user.id),
+            &admin_cookie,
+            json!({ "role": "user" }),
+        );
+        let response = send(&app, request).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+
+        let request = authed_json_request(
+            Method::PATCH,
+            &format!("{USERS_PATH}/{}", me.user.id),
+            &admin_cookie,
+            json!({ "disabled": true }),
+        );
+        assert_eq!(send(&app, request).await.status(), StatusCode::FORBIDDEN);
+
+        let request = Request::delete(format!("{USERS_PATH}/{}", me.user.id))
+            .header(header::COOKIE, &admin_cookie)
+            .body(Body::empty())?;
+        assert_eq!(send(&app, request).await.status(), StatusCode::CONFLICT);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn login_throttle_survives_router_restart() -> Result<(), Box<dyn std::error::Error>> {
+        let (app, database) = app().await?;
+        let response = send(&app, bootstrap_request("admin", ADMIN_PASSWORD)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        for _ in 0..5 {
+            let response = send(&app, login_request("admin", "wrong-password-1")).await;
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        }
+        let restarted = router("0.1.0", database)
+            .layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
+        let response = send(&restarted, login_request("admin", ADMIN_PASSWORD)).await;
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(response.headers().contains_key(header::RETRY_AFTER));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn admin_can_prune_audit_with_audit_record() -> Result<(), Box<dyn std::error::Error>> {
+        let (app, database) = app().await?;
+        let response = send(&app, bootstrap_request("admin", ADMIN_PASSWORD)).await;
+        let admin_cookie = session_cookie(&response);
+        let now = crate::auth::session::unix_now();
+        for occurred_at in [now - 500_000, now - 100] {
+            sqlx::query(
+                "INSERT INTO audit_events (occurred_at, actor_name, action, outcome) \
+                 VALUES (?1, 'system', 'test.keep', 'success')",
+            )
+            .bind(occurred_at)
+            .execute(&database)
+            .await?;
+        }
+
+        let request = authed_json_request(
+            Method::POST,
+            "/api/v1/audit/prune",
+            &admin_cookie,
+            json!({ "before": now - 1000 }),
+        );
+        let response = send(&app, request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: PruneAuditResponse =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await?)?;
+        assert_eq!(body.removed, 1);
+
+        let left: (i64,) =
+            sqlx::query_as("SELECT COUNT(*) FROM audit_events WHERE action = 'test.keep'")
+                .fetch_one(&database)
+                .await?;
+        assert_eq!(left.0, 1);
+        let audit: (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM audit_events WHERE action = 'audit.prune' AND actor_name = 'admin'",
+        )
+        .fetch_one(&database)
+        .await?;
+        assert_eq!(audit.0, 1);
+
+        let response = send(&app, login_request("reader", "readonly-pass-123")).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let request = authed_json_request(
+            Method::POST,
+            "/api/v1/audit/prune",
+            &admin_cookie,
+            json!({}),
+        );
+        let response = send(&app, request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: PruneAuditResponse =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await?)?;
+        assert!(body.removed >= 1);
+        Ok(())
+    }
+}

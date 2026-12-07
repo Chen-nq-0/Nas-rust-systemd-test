@@ -1,0 +1,31 @@
+name: Rust NAS CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check-and-build:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - name: 安装 Arch 构建依赖
+        run: pacman -Syu --noconfirm --needed ca-certificates curl git
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4
+        with:
+          version: '2026.12.4'
+          install: false
+      - name: 安装固定工具链
+        run: |
+          mise install rust github:trunk-rs/trunk
+          mise install cargo:wasm-bindgen-cli
+      - name: 检查并测试
+        run: mise run check
+      - name: 构建 release
+        run: mise run release

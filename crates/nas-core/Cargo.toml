@@ -1,0 +1,9 @@
+[package]
+name = "nas-core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+ipnet.workspace = true
+thiserror.workspace = true

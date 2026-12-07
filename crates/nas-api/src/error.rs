@@ -1,0 +1,99 @@
+use axum::{
+    Json,
+    http::{StatusCode, header::RETRY_AFTER},
+    response::{IntoResponse, Response},
+};
+use nas_protocol::{ErrorCode, ErrorDetail, ErrorResponse};
+
+pub(crate) enum ApiError {
+    NotFound,
+    MethodNotAllowed,
+    DatabaseUnavailable,
+    PrivdUnavailable,
+    Unauthorized(&'static str),
+    Forbidden(&'static str),
+    Conflict(&'static str),
+    Validation(String),
+    RateLimited { retry_after_seconds: u64 },
+    Internal,
+}
+
+impl ApiError {
+    pub(crate) fn validation(message: &'static str) -> Self {
+        Self::Validation(message.to_owned())
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let (status, code, message) = match self {
+            Self::NotFound => (
+                StatusCode::NOT_FOUND,
+                ErrorCode::NotFound,
+                "未找到请求的 API".to_owned(),
+            ),
+            Self::MethodNotAllowed => (
+                StatusCode::METHOD_NOT_ALLOWED,
+                ErrorCode::MethodNotAllowed,
+                "API 不支持此 HTTP 方法".to_owned(),
+            ),
+            Self::DatabaseUnavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                ErrorCode::ServiceUnavailable,
+                "数据库暂不可用，请稍后重试".to_owned(),
+            ),
+            Self::PrivdUnavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                ErrorCode::ServiceUnavailable,
+                "特权助手不可用".to_owned(),
+            ),
+            Self::Unauthorized(message) => (
+                StatusCode::UNAUTHORIZED,
+                ErrorCode::Unauthorized,
+                message.to_owned(),
+            ),
+            Self::Forbidden(message) => (
+                StatusCode::FORBIDDEN,
+                ErrorCode::Forbidden,
+                message.to_owned(),
+            ),
+            Self::Conflict(message) => (
+                StatusCode::CONFLICT,
+                ErrorCode::Conflict,
+                message.to_owned(),
+            ),
+            Self::Validation(message) => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                ErrorCode::Validation,
+                message,
+            ),
+            Self::RateLimited {
+                retry_after_seconds,
+            } => {
+                let body = ErrorResponse {
+                    error: ErrorDetail {
+                        code: ErrorCode::RateLimited,
+                        message: "登录失败次数过多，请稍后重试".to_owned(),
+                    },
+                };
+                let mut response = (StatusCode::TOO_MANY_REQUESTS, Json(body)).into_response();
+                if let Ok(value) = retry_after_seconds.to_string().parse() {
+                    response.headers_mut().insert(RETRY_AFTER, value);
+                }
+                return response;
+            }
+            Self::Internal => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                ErrorCode::Internal,
+                "服务器内部错误，请稍后重试".to_owned(),
+            ),
+        };
+        (
+            status,
+            Json(ErrorResponse {
+                error: ErrorDetail { code, message },
+            }),
+        )
+            .into_response()
+    }
+}

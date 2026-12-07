@@ -1,0 +1,39 @@
+[workspace]
+members = [
+    "crates/nas-core",
+    "crates/nas-protocol",
+    "crates/nas-api",
+    "crates/nasd",
+    "crates/nas-privd",
+    "crates/nas-web",
+]
+exclude = ["acceptance/m0-transfer-fixture"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+nas-api = { path = "crates/nas-api" }
+nas-core = { path = "crates/nas-core" }
+nas-protocol = { path = "crates/nas-protocol" }
+argon2 = { version = "0.5.3", default-features = false, features = ["std", "password-hash"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
+getrandom = { version = "0.3.4", features = ["std"] }
+hex = "0.4.3"
+serde = { version = "1.0.229", features = ["derive"] }
+sha2 = "0.10.9"
+serde_json = "1.0.157"
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled"] }
+ipnet = "2.12.3"
+thiserror = "2.0.21"
+tokio = "1.54.1"
+tokio-stream = { version = "0.1.19", features = ["sync"] }
+tracing = "0.1.44"
+utoipa = "5.5.0"
+
+[patch.crates-io]
+# 沿用固定 Zed 提交的 waker 身份修复。
+async-task = { git = "https://github.com/smol-rs/async-task", rev = "41fd3359c75e221bd8b187a8ee361aa309c1714c" }

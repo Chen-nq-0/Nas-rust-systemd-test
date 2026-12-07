@@ -1,0 +1,22 @@
+[package]
+name = "nas-web"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+gpui = { git = "https://github.com/zed-industries/zed.git", rev = "d62d34e7670e83f6972ce583a54530bab66e8d9e", default-features = false }
+gpui_platform = { git = "https://github.com/zed-industries/zed.git", rev = "d62d34e7670e83f6972ce583a54530bab66e8d9e", default-features = false }
+wasm-bindgen = "=0.2.129"
+async-channel = "2"
+nas-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+js-sys = "0.3"
+wasm-bindgen-futures = "0.4"
+unicode-segmentation = "1"
+web-sys = { version = "0.3", features = [
+    "AbortSignal", "Document", "DataTransfer", "DragEvent", "Element", "Event", "EventSource", "EventTarget", "File", "FileList", "Headers",
+    "HtmlAnchorElement", "HtmlInputElement", "HtmlTextAreaElement", "Location", "MessageEvent", "Node", "RequestCredentials", "RequestInit", "RequestMode",
+    "Response", "Window", "console",
+] }

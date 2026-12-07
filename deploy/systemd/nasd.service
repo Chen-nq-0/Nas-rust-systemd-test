@@ -1,0 +1,34 @@
+[Unit]
+Description=Rust NAS 管理服务
+After=network.target
+
+[Service]
+Type=exec
+User=nasd
+Group=nasd
+StateDirectory=rust-nas
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/rust-nas
+Environment=NASD_LISTEN=127.0.0.1:8080
+Environment=NASD_DB_PATH=/var/lib/rust-nas/nasd.sqlite3
+Environment=NASD_WEB_DIST=/usr/share/rust-nas/web
+Environment=NASD_PRIVD_SOCKET=/run/rust-nas/nas-privd.sock
+EnvironmentFile=-/etc/rust-nas/nasd.env
+ExecStart=/usr/lib/rust-nas/nasd
+Restart=on-failure
+RestartSec=2s
+TimeoutStopSec=15s
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

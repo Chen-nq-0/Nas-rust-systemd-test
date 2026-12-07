@@ -1,0 +1,42 @@
+[tools]
+rust = { version = "1.100.0", profile = "minimal", components = ["rustfmt", "clippy"], targets = ["wasm32-unknown-unknown"] }
+"github:trunk-rs/trunk" = "0.22.2"
+"cargo:wasm-bindgen-cli" = { version = "0.2.129", locked = true }
+
+[tasks.deps]
+description = "按根锁文件预取所有构建依赖"
+run = "cargo fetch --locked"
+
+[tasks.check]
+description = "检查格式、原生和 WASM 构建及测试"
+depends = ["deps"]
+env = { CARGO_NET_OFFLINE = "true" }
+run = [
+    "cargo fmt --all -- --check",
+    "cargo clippy --locked --workspace --all-targets -- -D warnings",
+    "cargo test --locked --workspace",
+    "cargo check --locked -p nas-protocol -p nas-web --target wasm32-unknown-unknown",
+    "cargo clippy --locked -p nas-web --target wasm32-unknown-unknown -- -D warnings",
+]
+
+[tasks.web]
+description = "构建可部署的 GPUI Web 前端"
+depends = ["deps"]
+dir = "{{config_root}}/crates/nas-web"
+env = { CARGO_NET_OFFLINE = "true" }
+run = "trunk build --release --locked --offline"
+
+[tasks.release]
+description = "构建主服务和同源 Web release"
+depends = ["web"]
+env = { CARGO_NET_OFFLINE = "true" }
+run = "cargo build --release --locked -p nasd -p nas-privd"
+
+[tasks.dev]
+description = "启动同源开发预览"
+depends = ["web"]
+env = { CARGO_NET_OFFLINE = "true" }
+run = '''
+export NASD_WEB_DIST="${NASD_WEB_DIST:-crates/nas-web/dist}"
+exec cargo run --locked -p nasd
+'''
