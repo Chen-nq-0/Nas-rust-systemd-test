@@ -652,14 +652,16 @@ mod tests {
         for (username, password) in [
             ("ab", ADMIN_PASSWORD),
             ("管理员", ADMIN_PASSWORD),
-            ("admin", "short"),
+            ("admin", ""),
             ("admin", "          "),
         ] {
             let response = send(&app, bootstrap_request(username, password)).await;
             assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
             assert_eq!(error_code(response).await, ErrorCode::Validation);
         }
-        let response = send(&app, bootstrap_request("nas-admin", ADMIN_PASSWORD)).await;
+        let response = send(&app, bootstrap_request("nas-admin", "字")).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = send(&app, login_request("nas-admin", "字")).await;
         assert_eq!(response.status(), StatusCode::OK);
         Ok(())
     }
@@ -1134,16 +1136,17 @@ mod tests {
         );
         assert_eq!(send(&app, request).await.status(), StatusCode::FORBIDDEN);
 
+        let new_password = "密".repeat(129);
         let request = authed_json_request(
             Method::POST,
             AUTH_PASSWORD_PATH,
             &first_cookie,
-            json!({ "current_password": ADMIN_PASSWORD, "new_password": "new-admin-pass-456" }),
+            json!({ "current_password": ADMIN_PASSWORD, "new_password": new_password }),
         );
         assert_eq!(send(&app, request).await.status(), StatusCode::NO_CONTENT);
         let response = send(&app, login_request("admin", ADMIN_PASSWORD)).await;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-        let response = send(&app, login_request("admin", "new-admin-pass-456")).await;
+        let response = send(&app, login_request("admin", &new_password)).await;
         assert_eq!(response.status(), StatusCode::OK);
         let request = Request::get(AUTH_ME_PATH)
             .header(header::COOKIE, &first_cookie)
@@ -1163,14 +1166,14 @@ mod tests {
             Method::POST,
             USERS_PATH,
             &admin_cookie,
-            json!({ "username": "reader", "password": "readonly-pass-123", "role": "readonly" }),
+            json!({ "username": "reader", "password": "r", "role": "readonly" }),
         );
         let response = send(&app, request).await;
         assert_eq!(response.status(), StatusCode::OK);
         let reader: UserSummary =
             serde_json::from_slice(&to_bytes(response.into_body(), 4096).await?)?;
 
-        let response = send(&app, login_request("reader", "readonly-pass-123")).await;
+        let response = send(&app, login_request("reader", "r")).await;
         assert_eq!(response.status(), StatusCode::OK);
         let reader_cookie = session_cookie(&response);
 
@@ -1189,7 +1192,7 @@ mod tests {
             .header(header::COOKIE, &reader_cookie)
             .body(Body::empty())?;
         assert_eq!(send(&app, request).await.status(), StatusCode::UNAUTHORIZED);
-        let response = send(&app, login_request("reader", "readonly-pass-123")).await;
+        let response = send(&app, login_request("reader", "r")).await;
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
 
         let request = authed_json_request(
@@ -1199,7 +1202,7 @@ mod tests {
             json!({ "disabled": false, "role": "user" }),
         );
         assert_eq!(send(&app, request).await.status(), StatusCode::OK);
-        let response = send(&app, login_request("reader", "readonly-pass-123")).await;
+        let response = send(&app, login_request("reader", "r")).await;
         assert_eq!(response.status(), StatusCode::OK);
 
         let request = authed_json_request(
@@ -1214,7 +1217,7 @@ mod tests {
             .header(header::COOKIE, &admin_cookie)
             .body(Body::empty())?;
         assert_eq!(send(&app, request).await.status(), StatusCode::NO_CONTENT);
-        let response = send(&app, login_request("reader", "readonly-pass-123")).await;
+        let response = send(&app, login_request("reader", "r")).await;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 
         let request = authed_json_request(

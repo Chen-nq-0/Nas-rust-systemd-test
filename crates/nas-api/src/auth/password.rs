@@ -9,8 +9,6 @@ use argon2::{
 
 const USERNAME_MIN: usize = 3;
 const USERNAME_MAX: usize = 32;
-const PASSWORD_MIN: usize = 10;
-const PASSWORD_MAX: usize = 128;
 const INVALID_HASH: &str = "!";
 
 pub(crate) fn validate_username(value: &str) -> Result<(), &'static str> {
@@ -33,11 +31,9 @@ pub(crate) fn validate_username(value: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// 密码不设长度限制：只拒绝全空白，避免空密码等价于无密码。
+/// 请求体大小由 HTTP 层限制兜底，这里不做截断或上限裁剪。
 pub(crate) fn validate_password(value: &str) -> Result<(), &'static str> {
-    let length = value.chars().count();
-    if !(PASSWORD_MIN..=PASSWORD_MAX).contains(&length) {
-        return Err("密码长度需为 10 到 128 个字符");
-    }
     if value.trim().is_empty() {
         return Err("密码不能全部是空白字符");
     }

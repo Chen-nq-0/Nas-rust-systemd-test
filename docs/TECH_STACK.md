@@ -388,7 +388,7 @@ GPUI Web 使用桌面侧栏、顶部连接状态和内容区，在视口宽度�
 
 项目根 `mise run check` 运行格式检查、原生与 WASM Clippy、工作区测试和 WASM 编译检查。`mise run dev` 构建 Web 后启动同源开发预览。`mise run release` 生成 `target/release/nasd` 和 `crates/nas-web/dist/`。各入口按根锁文件预取依赖，后续 Web 构建使用离线模式。Arch GitHub Actions 工作流调用同样的 `check` 与 `release` 任务。
 
-NAS 已实际执行这三个入口，并通过 `mise run dev` 启动的服务核对健康响应及页面 MIME 类型。release 构建前后根锁文件摘要一致。GitHub Actions 工作流等待项目接入远程仓库后取得平台运行记录。 [开发入口](../rust-nas/README.md) [CI 定义](../rust-nas/.github/workflows/ci.yml)
+NAS 已实际执行这三个入口，并通过 `mise run dev` 启动的服务核对健康响应及页面 MIME 类型。release 构建前后根锁文件摘要一致。2026-12-07 接入 GitHub 后，首次工作流运行成功。 [开发入口](../rust-nas/README.md) [CI 定义](../rust-nas/.github/workflows/ci.yml) [首次 CI](https://github.com/Chen-nq-0/Nas-rust-systemd-test/actions/runs/47856193802)
 
 ### 7.9 M1 systemd unit 草案
 
@@ -404,7 +404,7 @@ NAS 已实际执行这三个入口，并通过 `mise run dev` 启动的服务核
 
 M1 使用的直接依赖已在根工作区固定版本：Axum 0.8.9、Tokio 1.54.1、tower-http 0.7.1、SQLx 0.9.1、tracing 0.1.44、tracing-subscriber 0.3.23、utoipa 5.5.0、Serde 1.0.229、thiserror 2.0.21。`nas-protocol` 的 OpenAPI 派生仅在启用 `openapi` feature 时引入 utoipa。
 
-已知边界：GitHub Actions 工作流已通过本地 actionlint 检查，但项目尚未接入远程仓库，平台运行记录待补。systemd unit 为草案，尚未安装到系统，也未执行 `systemctl enable`。`nas-privd`、认证与 RBAC 属于 M2。
+已知边界：M1 验收时 GitHub Actions 工作流已通过本地 actionlint 检查，后续远程运行结果见上文。systemd unit 为草案，尚未安装到系统，也未执行 `systemctl enable`。`nas-privd`、认证与 RBAC 属于 M2。
 
 ## 8. 安全底座（M2）
 

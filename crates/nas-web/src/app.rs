@@ -542,19 +542,11 @@ impl Prototype {
             cx.notify();
             return;
         }
-        if setup {
-            if password.chars().count() < 10 {
-                self.auth_error = Some("密码至少需要 10 个字符".to_owned());
-                platform::set_auth_status("密码至少需要 10 个字符");
-                cx.notify();
-                return;
-            }
-            if password != self.confirm_field.read(cx).text() {
-                self.auth_error = Some("两次输入的密码不一致".to_owned());
-                platform::set_auth_status("两次输入的密码不一致");
-                cx.notify();
-                return;
-            }
+        if setup && password != self.confirm_field.read(cx).text() {
+            self.auth_error = Some("两次输入的密码不一致".to_owned());
+            platform::set_auth_status("两次输入的密码不一致");
+            cx.notify();
+            return;
         }
         self.auth_busy = true;
         self.auth_error = None;
@@ -1658,7 +1650,7 @@ impl Prototype {
                 "nas-box-users-username",
                 self.new_username_field.clone(),
             ))
-            .child(div().text_sm().child("密码（至少 10 个字符）"))
+            .child(div().text_sm().child("密码"))
             .child(marked_field(
                 "nas-box-users-password",
                 self.new_user_password_field.clone(),
