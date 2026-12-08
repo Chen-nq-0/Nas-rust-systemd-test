@@ -248,6 +248,23 @@
 | 标题 `drop-shadow` 发光 | **做不到逐字发光**。全树无 `text_shadow`；`TextStyle` 无 shadow 字段；`box_shadow` 只按元素矩形轮廓模糊，不跟随字形 | 方案 B：标题纯色 + **8px 圆角矩形**青色 `box-shadow`（alpha 0.18 / blur 20px / spread -2px），做「标题区域泛青光」的氛围 |
 | 元素 `transform`（悬停位移/按下缩放） | 该 revision 无元素 transform | 用阴影增强 + 外发光表达悬停；按下用 `opacity` |
 
+## A.2a 主题默认值与浅色主题定位
+
+**默认主题：深色。** `ThemeMode` 的默认值是 `Dark`，首次打开（无
+`localStorage['nas-theme']`）即为深色，**不因系统 `prefers-color-scheme`
+是浅色而回退**。`ThemeMode::System` 作为旧版本遗留值一律按深色处理，
+切换时归一化，不再进入主题循环。
+
+用户仍可在「系统 → 主题」里显式切到浅色，选择写入
+`localStorage['nas-theme'] = "light"`，刷新后保持。
+
+**浅色主题：实验性 / 未定稿，默认不启用。**
+
+- 当前 `V3_LIGHT` 是「深色设计套浅色皮肤」的产物：`#FFFFFF` 卡片在
+  `#F4F6FA` 背景上对比度低、边界靠阴影撑，青蓝渐变按钮在浅色下显得跳。
+- 观感未达标，**不作为交付内容**；等深色定稿并上线后单独重做。
+- 新增页面时只需保证浅色下**不崩**（文字可读、无深色残留），不必打磨。
+
 ## A.2b 颜色字面量的字节序（易错，务必遵守）
 
 **GPUI 的 `rgba(hex)` 是 `0xRRGGBBAA`——alpha 在末尾，不是 CSS 的 `0xAARRGGBB`。**
