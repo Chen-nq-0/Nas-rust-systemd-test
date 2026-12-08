@@ -34,6 +34,8 @@ pub(crate) enum Tone {
     Violet,
     Amber,
     Red,
+    /// 断开/禁用：低饱和红，不与 UP 的绿色争视觉重量。
+    Down,
     Muted,
 }
 
@@ -47,6 +49,7 @@ impl Tone {
             Self::Violet => p.violet,
             Self::Amber => p.amber,
             Self::Red => p.red,
+            Self::Down => theme::NEON_RED_DIM,
             Self::Muted => p.t2,
         }
     }
@@ -60,6 +63,7 @@ impl Tone {
             Self::Violet => p.violet_dim,
             Self::Amber => p.amber_dim,
             Self::Red => p.red_dim,
+            Self::Down => p.red_dim,
             // Muted 胶囊底：用 track(#263041) 而不是 sunken(#0B0E15)。
             // sunken 与面板 #0F121B 只差 4 个色阶，胶囊会「看不见」。
             Self::Muted => p.track,
@@ -414,6 +418,7 @@ pub(crate) fn capacity_bar(percent: f64, tone: Tone) -> Div {
         Tone::Green => (0x059669_u32, theme::NEON_GREEN, 0x6634d399_u32),
         Tone::Amber => (0xd97706_u32, theme::NEON_AMBER, 0x66fbbf24_u32),
         Tone::Red => (0xdc2626_u32, theme::NEON_RED, 0x66f87171_u32),
+        Tone::Down => (0x7f3a3a_u32, theme::NEON_RED_DIM, 0x44b45454_u32),
         Tone::Violet => (0x7c3aed_u32, theme::NEON_VIOLET, 0x66a78bfa_u32),
         Tone::Muted => (p.t3, p.t2, 0x334a5568_u32),
     };

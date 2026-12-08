@@ -4166,7 +4166,8 @@ impl Prototype {
         format!("{value:.1} TiB")
     }
 
-    fn render_files_live(&self, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_files_live(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = theme::v3();
         let mut actions: Vec<(String, String, RowActionKind)> = vec![
             (
                 "files-reload".to_owned(),
@@ -4303,20 +4304,23 @@ impl Prototype {
                 .collect(),
         );
 
+        // 空状态与列表互斥：目录为空时只渲染空状态卡，不渲染表格。
         let mut rows = div().w_full().flex().flex_col().gap_2();
         if self.files_entries.is_empty() && !self.files_loading {
-            rows = rows.child(shell::empty_state(
+            let action = primary_button(
+                "files-upload".to_owned(),
+                "上传文件".to_owned(),
+                RowActionKind::FilesUpload,
+            )
+            .into_any_element();
+            rows = rows.child(neon::empty_state(
+                icons::nav_icon(Icon::Files, theme::v3().t3, 1.4).into_any_element(),
                 "此目录为空",
-                "使用「上传」或拖放文件添加内容。",
+                "把文件拖到这里，或点「上传文件」从本机选择。当前目录：/",
+                Some(action),
             ));
         }
         for (index, entry) in self.files_entries.iter().enumerate() {
-            let kind = match entry.kind {
-                FileKind::Directory => "目录",
-                FileKind::File => "文件",
-                FileKind::Symlink => "链接",
-                FileKind::Other => "其他",
-            };
             let selected = self.files_selected.as_deref() == Some(entry.path.as_str());
             let detail = if entry.kind == FileKind::File {
                 format!(
@@ -4328,34 +4332,68 @@ impl Prototype {
                 platform::format_timestamp(entry.modified)
             };
             let removing = self.files_removing.as_deref() == Some(entry.path.as_str());
+            let is_dir = entry.kind == FileKind::Directory;
+            // 文件按扩展名分色：文本青、图片紫、压缩包琥珀、其他灰。
+            let (kind_label, kind_tone) = if is_dir {
+                ("目录", neon::Tone::Cyan)
+            } else {
+                match entry
+                    .name
+                    .rsplit_once('.')
+                    .map(|(_, ext)| ext.to_ascii_lowercase())
+                    .as_deref()
+                {
+                    Some("txt" | "md" | "log" | "json" | "toml" | "yaml" | "yml" | "rs")
+                    | Some("sh" | "conf" | "ini" | "csv") => ("文本", neon::Tone::Cyan),
+                    Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp") => {
+                        ("图片", neon::Tone::Violet)
+                    }
+                    Some("zip" | "tar" | "gz" | "xz" | "7z" | "bz2" | "rar") => {
+                        ("压缩", neon::Tone::Amber)
+                    }
+                    _ => ("文件", neon::Tone::Muted),
+                }
+            };
             let row_element = div()
                 .w_full()
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .gap_2()
-                .p(px(10.))
-                .rounded(px(10.))
-                .bg(rgb(if selected {
-                    shell::accent_soft()
+                .gap_3()
+                .p(px(theme::V3_SPACE_3))
+                .rounded(px(theme::V3_RADIUS_LG))
+                .bg(if selected {
+                    rgba(0x22d3ee14)
                 } else {
-                    shell::panel()
-                }))
-                .border_b_1()
-                .border_color(rgb(shell::border()))
+                    rgb(theme::v3().surface)
+                })
+                .border_1()
+                .border_color(rgb(theme::v3().hair))
+                .hover(|mut style| {
+                    style.background = Some(neon::row_hover_bg().into());
+                    style
+                })
+                // 图标：目录用文件夹图标，文件用通用图标。
+                .child(icons::nav_icon(
+                    if is_dir { Icon::Files } else { Icon::Storage },
+                    if is_dir {
+                        theme::NEON_CYAN
+                    } else {
+                        theme::v3().t3
+                    },
+                    0.95,
+                ))
+                .child(neon::pill(kind_label, kind_tone))
                 .child(
                     div()
                         .min_w(px(160.))
                         .flex_1()
-                        .text_size(px(13.))
-                        .child(format!("{kind} · {}", entry.name)),
+                        .text_size(px(theme::V3_FS_13))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(rgb(theme::v3().t1))
+                        .child(entry.name.clone()),
                 )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(rgb(shell::muted()))
-                        .child(detail),
-                )
+                .child(neon::mono(detail, theme::V3_FS_12, theme::v3().t3))
                 .child(row_button(
                     format!("files-{index}-open"),
                     if entry.kind == FileKind::Directory {
@@ -4527,13 +4565,109 @@ impl Prototype {
             .flex()
             .flex_col()
             .gap_3()
-            .child(div().text_sm().child(format!(
-                "共享根目录 / {}{} · 共 {} 项 · 第 {} 页",
-                if self.files_path.is_empty() { "" } else { "/ " },
-                self.files_path,
-                self.files_total,
-                self.files_page
-            )))
+            // 面包屑：每段可点击。根目录为「/」，其余按路径分段累积。
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(4.))
+                    .child({
+                        let mut crumb = div()
+                            .id("files-crumb-root")
+                            .relative()
+                            .flex()
+                            .items_center()
+                            .px(px(6.))
+                            .py(px(2.))
+                            .rounded(px(theme::V3_RADIUS_SM))
+                            .cursor_pointer()
+                            .text_size(px(theme::V3_FS_13))
+                            .text_color(rgb(p.t1))
+                            .child("/")
+                            .on_click(
+                                cx.listener(|view, _, _, cx| {
+                                    view.files_open_path(String::new(), cx)
+                                }),
+                            )
+                            .child(
+                                canvas(
+                                    |_, _, _| (),
+                                    |bounds, (), _, _| {
+                                        platform::position_row_action("files-crumb-root", bounds)
+                                    },
+                                )
+                                .absolute()
+                                .inset_0(),
+                            );
+                        for (i, segment) in self
+                            .files_path
+                            .split('/')
+                            .filter(|s| !s.is_empty())
+                            .enumerate()
+                        {
+                            let accumulated: String = self
+                                .files_path
+                                .split('/')
+                                .filter(|s| !s.is_empty())
+                                .take(i + 1)
+                                .collect::<Vec<_>>()
+                                .join("/");
+                            let key: &'static str = match i {
+                                0 => "files-crumb-0",
+                                1 => "files-crumb-1",
+                                2 => "files-crumb-2",
+                                _ => "files-crumb-n",
+                            };
+                            crumb = crumb
+                                .child(
+                                    div()
+                                        .text_size(px(theme::V3_FS_13))
+                                        .text_color(rgb(p.t3))
+                                        .child("/"),
+                                )
+                                .child({
+                                    let target = accumulated.clone();
+                                    div()
+                                        .id(key)
+                                        .relative()
+                                        .flex()
+                                        .items_center()
+                                        .px(px(6.))
+                                        .py(px(2.))
+                                        .rounded(px(theme::V3_RADIUS_SM))
+                                        .cursor_pointer()
+                                        .text_size(px(theme::V3_FS_13))
+                                        .text_color(rgb(p.t2))
+                                        .child(segment.to_owned())
+                                        .on_click(cx.listener(move |view, _, _, cx| {
+                                            view.files_open_path(target.clone(), cx)
+                                        }))
+                                        .child(
+                                            canvas(
+                                                |_, _, _| (),
+                                                move |bounds, (), _, _| {
+                                                    platform::position_row_action(key, bounds)
+                                                },
+                                            )
+                                            .absolute()
+                                            .inset_0(),
+                                        )
+                                });
+                        }
+                        crumb
+                    })
+                    .child(
+                        div()
+                            .text_size(px(theme::V3_FS_12))
+                            .text_color(rgb(p.t3))
+                            .child(format!(
+                                "· 共 {} 项 · 第 {} 页",
+                                self.files_total, self.files_page
+                            )),
+                    ),
+            )
             .child(
                 div()
                     .flex()
@@ -7034,7 +7168,8 @@ impl Prototype {
                 let tone = if is_up {
                     neon::Tone::Green
                 } else if state == "down" || state == "lowerlayerdown" || state == "notpresent" {
-                    neon::Tone::Red
+                    // 低饱和红：DOWN 不应比 UP 的绿色更抢眼。
+                    neon::Tone::Down
                 } else {
                     neon::Tone::Muted
                 };
@@ -7088,29 +7223,36 @@ impl Prototype {
                                 ))
                             })
                             .when(interface.carrier == Some(false), |row| {
-                                row.child(neon::pill("无载波", neon::Tone::Red))
+                                row.child(neon::pill("无载波", neon::Tone::Down))
                             }),
                     )
+                    // 地址：IPv4 全部显示；IPv6 只显示前 1 条，其余折叠为「+N 更多」。
                     .when(!addresses.is_empty(), |card| {
-                        card.child(
-                            div()
-                                .w_full()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_2()
-                                .children(addresses.iter().enumerate().map(|(i, addr)| {
-                                    neon::mono(
-                                        addr.clone(),
-                                        if i == 0 {
-                                            theme::V3_FS_14
-                                        } else {
-                                            theme::V3_FS_12
-                                        },
-                                        if i == 0 { p.t1 } else { p.t3 },
-                                    )
-                                })),
-                        )
+                        let (v4, v6): (Vec<&String>, Vec<&String>) =
+                            addresses.iter().partition(|addr| !addr.contains(':'));
+                        let mut addr_row = div().w_full().flex().flex_wrap().items_center().gap_2();
+                        for (i, addr) in v4.iter().enumerate() {
+                            addr_row = addr_row.child(neon::mono(
+                                (*addr).clone(),
+                                if i == 0 {
+                                    theme::V3_FS_14
+                                } else {
+                                    theme::V3_FS_12
+                                },
+                                if i == 0 { p.t1 } else { p.t2 },
+                            ));
+                        }
+                        if let Some(first) = v6.first() {
+                            addr_row =
+                                addr_row.child(neon::mono((*first).clone(), theme::V3_FS_12, p.t3));
+                            if v6.len() > 1 {
+                                addr_row = addr_row.child(neon::pill(
+                                    format!("+{} 更多", v6.len() - 1),
+                                    neon::Tone::Muted,
+                                ));
+                            }
+                        }
+                        card.child(addr_row)
                     })
                     .when_some(io, |card, io| {
                         card.child(
@@ -7261,17 +7403,32 @@ impl Prototype {
                 ))
                 .child(
                     div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
                         .text_size(px(theme::V3_FS_11))
                         .text_color(rgb(p.ident))
                         .child(format!(
-                            "搜索域 {} · 来源 {}",
+                            "解析方式 {}",
+                            // 来源路径能直接反映是 systemd-resolved 还是 resolv.conf。
+                            if overview.dns.source.contains("systemd") {
+                                "systemd-resolved".to_owned()
+                            } else if overview.dns.source.contains("resolv.conf") {
+                                "resolv.conf".to_owned()
+                            } else {
+                                overview.dns.source.clone()
+                            }
+                        ))
+                        .child(format!(
+                            "搜索域 {}",
                             if overview.dns.search.is_empty() {
                                 "未配置".to_owned()
                             } else {
                                 overview.dns.search.join(", ")
-                            },
-                            overview.dns.source
-                        )),
+                            }
+                        ))
+                        .child(format!("来源 {}", overview.dns.source)),
                 )
         });
 
@@ -8112,6 +8269,14 @@ impl Prototype {
         self.files_note = Some(message);
         self.files_error = None;
         cx.notify();
+    }
+
+    /// 面包屑跳转：切到指定路径并刷新。
+    fn files_open_path(&mut self, path: String, cx: &mut Context<Self>) {
+        self.files_path = path;
+        self.files_selected = None;
+        self.files_preview = None;
+        self.refresh_files(1, cx);
     }
 
     fn files_mkdir(&mut self, cx: &mut Context<Self>) {

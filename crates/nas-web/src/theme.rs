@@ -127,6 +127,8 @@ pub const NEON_VIOLET: u32 = 0xa78bfa;
 pub const NEON_GREEN: u32 = 0x34d399;
 pub const NEON_AMBER: u32 = 0xfbbf24;
 pub const NEON_RED: u32 = 0xf87171;
+/// 断开/禁用状态用的低饱和红：不比 UP 的绿色更抢眼。
+pub const NEON_RED_DIM: u32 = 0xb45454;
 
 /// 4px 栅格间距。
 #[allow(dead_code)]
