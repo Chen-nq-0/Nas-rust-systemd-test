@@ -10,6 +10,8 @@ gpui_platform = { git = "https://github.com/zed-industries/zed.git", rev = "d62d
 wasm-bindgen = "=0.2.129"
 async-channel = "2"
 nas-protocol.workspace = true
+nas-shares.workspace = true
+nas-users.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 js-sys = "0.3"

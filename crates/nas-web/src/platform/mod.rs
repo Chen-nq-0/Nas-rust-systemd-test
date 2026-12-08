@@ -13,6 +13,7 @@ mod http;
 mod jobs;
 mod metrics;
 mod routing;
+pub(crate) mod shares_api;
 pub(crate) mod storage_api;
 
 use std::cell::RefCell;
@@ -133,6 +134,25 @@ pub(crate) enum RowActionKind {
     StorageUnmountAsk(String),
     StorageUnmountConfirm,
     StorageUnmountCancel,
+    SharesReload,
+    SharesToggleReadOnly,
+    SharesAskCreate,
+    SharesConfirmCreate,
+    SharesCancelCreate,
+    SharesAskDelete(String),
+    SharesConfirmDelete,
+    SharesCancelDelete,
+    LinuxUserCreate,
+    LinuxUserToggleLock {
+        name: String,
+        locked: bool,
+    },
+    LinuxUserAskDelete(String),
+    LinuxUserConfirmDelete,
+    LinuxUserCancelDelete,
+    LinuxUserAskPassword(String),
+    LinuxUserConfirmPassword,
+    LinuxUserCancelPassword,
 }
 
 pub(crate) fn events_sender() -> async_channel::Sender<PlatformEvent> {

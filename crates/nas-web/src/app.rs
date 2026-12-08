@@ -8,8 +8,9 @@ use wasm_bindgen::prelude::wasm_bindgen;
 
 use nas_protocol::{
     AuditEventSummary, AuditOutcome, DiskInfo, FileEntry, FileKind, JobState, JobSummary,
-    ListOrder, ListSort, MountCapacity, MountRequest, PreviewKind, PreviewResponse, SessionInfo,
-    SmartHealth, SystemMetricsResponse, TrashEntry, UserRole, UserSummary,
+    LinuxUserStatus, ListOrder, ListSort, MountCapacity, MountRequest, PreviewKind,
+    PreviewResponse, SambaStatusInfo, SessionInfo, ShareSpec, SmartHealth, SystemMetricsResponse,
+    TrashEntry, UserRole, UserSummary,
 };
 
 use crate::dashboard::{self, MetricHistory};
@@ -19,13 +20,14 @@ use crate::input::{
 };
 use crate::platform::{
     self, AuthProbe, PlatformEvent, RowActionKind, SelectedFile, ServerStatus, files_api,
-    storage_api,
+    shares_api, storage_api,
 };
 use crate::shell;
 
 const OVERVIEW_DESCRIPTION: &str = "中文渲染验证：你好，世界。文件、存储、共享、网络。";
 const FILES_DESCRIPTION: &str = "选择或拖放一个文件，再上传到同源测试服务。上限 1 MiB。";
 const STORAGE_DESCRIPTION: &str = "存储中心：磁盘、分区、文件系统、UUID、挂载点与 SMART 健康。受控挂载只允许写入 /data/mnt/<名称>。";
+const SHARES_DESCRIPTION: &str = "共享中心：受控生成 Samba 配置；Linux 用户与 SMB 密码独立于 Web 账号。未安装 Samba 时只能查看已保存的配置。";
 const MOUNT_FILESYSTEMS: [&str; 5] = ["xfs", "ext4", "btrfs", "vfat", "exfat"];
 const TASKS_DESCRIPTION: &str =
     "任务由主服务真实执行；列表通过 SSE 实时更新，断线后自动重连并重新同步。";
@@ -72,6 +74,7 @@ enum Route {
     Overview,
     Files,
     Storage,
+    Shares,
     Tasks,
     Account,
     Users,
@@ -79,10 +82,11 @@ enum Route {
 }
 
 impl Route {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Overview,
         Self::Files,
         Self::Storage,
+        Self::Shares,
         Self::Tasks,
         Self::Account,
         Self::Users,
@@ -104,6 +108,7 @@ impl Route {
             Self::Overview => "/",
             Self::Files => "/files",
             Self::Storage => "/storage",
+            Self::Shares => "/shares",
             Self::Tasks => "/tasks",
             Self::Account => "/account",
             Self::Users => "/users",
@@ -116,6 +121,7 @@ impl Route {
             Self::Overview => "nas-overview",
             Self::Files => "nas-files",
             Self::Storage => "nas-storage",
+            Self::Shares => "nas-shares",
             Self::Tasks => "nas-tasks",
             Self::Account => "nas-account",
             Self::Users => "nas-users",
@@ -128,6 +134,7 @@ impl Route {
             Self::Overview => "概览",
             Self::Files => "文件",
             Self::Storage => "存储",
+            Self::Shares => "共享",
             Self::Tasks => "任务",
             Self::Account => "账户",
             Self::Users => "用户",
@@ -146,6 +153,7 @@ impl Route {
             Self::Files if fixture => FILES_DESCRIPTION,
             Self::Files => "浏览、上传与管理共享目录。",
             Self::Storage => STORAGE_DESCRIPTION,
+            Self::Shares => SHARES_DESCRIPTION,
             Self::Tasks => TASKS_DESCRIPTION,
             Self::Account => "修改密码并管理已登录的会话。",
             Self::Users => "管理员可以禁用账号、调整角色或删除用户。",
@@ -224,6 +232,21 @@ struct Prototype {
     storage_mount: Option<MountDraft>,
     storage_unmount: Option<String>,
     storage_capacity: Option<Vec<MountCapacity>>,
+    shares: Vec<ShareSpec>,
+    linux_users: Vec<LinuxUserStatus>,
+    samba_status: Option<SambaStatusInfo>,
+    shares_loading: bool,
+    shares_error: Option<String>,
+    shares_note: Option<String>,
+    share_read_only: bool,
+    pending_share_create: Option<ShareSpec>,
+    pending_share_delete: Option<String>,
+    pending_user_delete: Option<String>,
+    pending_password_user: Option<String>,
+    share_name_field: Entity<TextField>,
+    share_path_field: Entity<TextField>,
+    linux_user_field: Entity<TextField>,
+    smb_password_field: Entity<TextField>,
     mount_filesystem: &'static str,
     mount_device_field: Entity<TextField>,
     mount_name_field: Entity<TextField>,
@@ -472,6 +495,53 @@ impl Prototype {
             mount_filesystem: MOUNT_FILESYSTEMS[0],
             mount_device_field,
             mount_name_field,
+            shares: Vec::new(),
+            linux_users: Vec::new(),
+            samba_status: None,
+            shares_loading: false,
+            shares_error: None,
+            shares_note: None,
+            share_read_only: true,
+            pending_share_create: None,
+            pending_share_delete: None,
+            pending_user_delete: None,
+            pending_password_user: None,
+            share_name_field: cx.new(|cx| {
+                TextField::with_options(
+                    "共享名，例如 media",
+                    "nas-shares-name",
+                    false,
+                    Some("nas-box-shares-name"),
+                    cx,
+                )
+            }),
+            share_path_field: cx.new(|cx| {
+                TextField::with_options(
+                    "路径，例如 /data/files/media",
+                    "nas-shares-path",
+                    false,
+                    Some("nas-box-shares-path"),
+                    cx,
+                )
+            }),
+            linux_user_field: cx.new(|cx| {
+                TextField::with_options(
+                    "Linux 用户名，例如 alice",
+                    "nas-users-linux",
+                    false,
+                    Some("nas-box-users-linux"),
+                    cx,
+                )
+            }),
+            smb_password_field: cx.new(|cx| {
+                TextField::with_options(
+                    "SMB 密码（8-128 字符）",
+                    "nas-users-smb-password",
+                    true,
+                    Some("nas-box-users-smb-password"),
+                    cx,
+                )
+            }),
             metrics_loading: false,
             metrics_request_id: 0,
             metrics_stream: None,
@@ -506,6 +576,9 @@ impl Prototype {
             }
             if route == Route::Storage && matches!(self.auth, AuthState::SignedIn(_)) {
                 self.refresh_storage(cx);
+            }
+            if route == Route::Shares && matches!(self.auth, AuthState::SignedIn(_)) {
+                self.refresh_shares(cx);
             }
             self.sync_accessible_page();
             cx.notify();
@@ -949,6 +1022,27 @@ impl Prototype {
             }
             RowActionKind::StorageUnmountConfirm => self.storage_confirm_unmount(cx),
             RowActionKind::StorageUnmountCancel => self.storage_cancel_unmount(cx),
+            RowActionKind::SharesReload => self.refresh_shares(cx),
+            RowActionKind::SharesToggleReadOnly => {
+                self.share_read_only = !self.share_read_only;
+                cx.notify();
+            }
+            RowActionKind::SharesAskCreate => self.shares_ask_create(cx),
+            RowActionKind::SharesConfirmCreate => self.shares_confirm_create(cx),
+            RowActionKind::SharesCancelCreate => self.shares_cancel_create(cx),
+            RowActionKind::SharesAskDelete(name) => self.shares_ask_delete(name, cx),
+            RowActionKind::SharesConfirmDelete => self.shares_confirm_delete(cx),
+            RowActionKind::SharesCancelDelete => self.shares_cancel_delete(cx),
+            RowActionKind::LinuxUserCreate => self.linux_user_create(cx),
+            RowActionKind::LinuxUserToggleLock { name, locked } => {
+                self.linux_user_toggle_lock(name, locked, cx)
+            }
+            RowActionKind::LinuxUserAskDelete(name) => self.linux_user_ask_delete(name, cx),
+            RowActionKind::LinuxUserConfirmDelete => self.linux_user_confirm_delete(cx),
+            RowActionKind::LinuxUserCancelDelete => self.linux_user_cancel_delete(cx),
+            RowActionKind::LinuxUserAskPassword(name) => self.linux_password_ask(name, cx),
+            RowActionKind::LinuxUserConfirmPassword => self.linux_password_confirm(cx),
+            RowActionKind::LinuxUserCancelPassword => self.linux_password_cancel(cx),
             RowActionKind::FilesReload => self.refresh_files(1, cx),
             RowActionKind::FilesUp => {
                 self.files_path = self
@@ -2459,6 +2553,7 @@ impl Render for Prototype {
             (Route::Files, ServerStatus::Fixture) => self.render_files(cx).into_any_element(),
             (Route::Files, _) => self.render_files_live(cx).into_any_element(),
             (Route::Storage, _) => self.render_storage_live(cx).into_any_element(),
+            (Route::Shares, _) => self.render_shares_live(cx).into_any_element(),
             (Route::Tasks, ServerStatus::Fixture) => div()
                 .child("任务功能需要连接真实主服务。")
                 .into_any_element(),
@@ -3811,6 +3906,712 @@ impl Prototype {
                 (admin || self.storage_mount.is_some() || self.storage_unmount.is_some())
                     .then_some(mount_panel),
             )
+    }
+
+    fn refresh_shares(&mut self, cx: &mut Context<Self>) {
+        if self.shares_loading || !matches!(self.auth, AuthState::SignedIn(_)) {
+            return;
+        }
+        self.shares_loading = true;
+        self.shares_error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let shares = shares_api::shares().await;
+            let users = shares_api::linux_users().await;
+            let _ = this.update(cx, |view, cx| {
+                view.shares_loading = false;
+                match shares {
+                    Ok(body) => {
+                        view.shares = body.shares;
+                        view.samba_status = Some(body.samba);
+                    }
+                    Err(error) => {
+                        let message = format!("无法读取共享配置。{error}");
+                        platform::announce(&message);
+                        view.shares_error = Some(message);
+                    }
+                }
+                match users {
+                    Ok(body) => {
+                        view.linux_users = body.users;
+                        view.samba_status = Some(body.samba);
+                    }
+                    Err(error) => {
+                        if view.shares_error.is_none() {
+                            view.shares_error = Some(format!("无法读取 Linux 用户。{error}"));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn share_note(&mut self, message: String, cx: &mut Context<Self>) {
+        platform::announce(&message);
+        self.shares_note = Some(message);
+        self.shares_error = None;
+        cx.notify();
+    }
+
+    fn share_error(&mut self, message: String, cx: &mut Context<Self>) {
+        platform::announce(&message);
+        self.shares_error = Some(message);
+        cx.notify();
+    }
+
+    fn shares_ask_create(&mut self, cx: &mut Context<Self>) {
+        let spec = ShareSpec {
+            name: self.share_name_field.read(cx).text().trim().to_owned(),
+            path: self.share_path_field.read(cx).text().trim().to_owned(),
+            read_only: self.share_read_only,
+            valid_users: Vec::new(),
+            valid_groups: Vec::new(),
+            create_mask: "0664".to_owned(),
+            browseable: true,
+        };
+        if let Err(message) = nas_shares::validate(&spec) {
+            self.share_error(message.to_owned(), cx);
+            return;
+        }
+        self.pending_share_create = Some(spec.clone());
+        self.pending_share_delete = None;
+        self.share_note(
+            format!(
+                "准备创建共享 {} → {}。请再次点击「确认创建」。",
+                spec.name, spec.path
+            ),
+            cx,
+        );
+    }
+
+    fn shares_confirm_create(&mut self, cx: &mut Context<Self>) {
+        let Some(spec) = self.pending_share_create.clone() else {
+            return;
+        };
+        self.pending_share_create = None;
+        cx.spawn(async move |this, cx| {
+            let result = shares_api::create_share(&spec).await;
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok(created) => {
+                        view.share_name_field
+                            .update(cx, |field, cx| field.set_text(String::new(), cx));
+                        view.share_path_field
+                            .update(cx, |field, cx| field.set_text(String::new(), cx));
+                        view.share_note(format!("已创建共享 {}。", created.name), cx);
+                        view.refresh_shares(cx);
+                    }
+                    Err(error) => view.share_error(format!("创建共享失败。{error}"), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn shares_cancel_create(&mut self, cx: &mut Context<Self>) {
+        self.pending_share_create = None;
+        self.share_note("已取消创建共享。".to_owned(), cx);
+    }
+
+    fn shares_ask_delete(&mut self, name: String, cx: &mut Context<Self>) {
+        self.pending_share_create = None;
+        self.pending_share_delete = Some(name.clone());
+        self.share_note(
+            format!("准备删除共享 {name}（只删除配置，不删除目录内容）。请再次点击「确认删除」。"),
+            cx,
+        );
+    }
+
+    fn shares_confirm_delete(&mut self, cx: &mut Context<Self>) {
+        let Some(name) = self.pending_share_delete.clone() else {
+            return;
+        };
+        self.pending_share_delete = None;
+        cx.spawn(async move |this, cx| {
+            let result = shares_api::delete_share(&name).await;
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok(()) => {
+                        view.share_note(format!("已删除共享 {name}。"), cx);
+                        view.refresh_shares(cx);
+                    }
+                    Err(error) => view.share_error(format!("删除共享失败。{error}"), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn shares_cancel_delete(&mut self, cx: &mut Context<Self>) {
+        self.pending_share_delete = None;
+        self.share_note("已取消删除共享。".to_owned(), cx);
+    }
+
+    fn linux_user_create(&mut self, cx: &mut Context<Self>) {
+        let name = self.linux_user_field.read(cx).text().trim().to_owned();
+        if !nas_users::valid_user_name(&name) {
+            self.share_error(
+                "Linux 用户名只允许小写字母、数字、下划线和连字符，且不能使用保留账号。".to_owned(),
+                cx,
+            );
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let result = shares_api::create_linux_user(&name).await;
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok(()) => {
+                        view.linux_user_field
+                            .update(cx, |field, cx| field.set_text(String::new(), cx));
+                        view.share_note(format!("已创建 Linux 用户 {name}。"), cx);
+                        view.refresh_shares(cx);
+                    }
+                    Err(error) => view.share_error(format!("创建用户失败。{error}"), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn linux_user_toggle_lock(&mut self, name: String, locked: bool, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let result = shares_api::set_linux_user_locked(&name, locked).await;
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok(()) => {
+                        let action = if locked { "锁定" } else { "解锁" };
+                        view.share_note(format!("已{action}用户 {name}。"), cx);
+                        view.refresh_shares(cx);
+                    }
+                    Err(error) => view.share_error(format!("修改用户状态失败。{error}"), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn linux_user_ask_delete(&mut self, name: String, cx: &mut Context<Self>) {
+        self.pending_password_user = None;
+        self.pending_user_delete = Some(name.clone());
+        self.share_note(
+            format!("准备删除 Linux 用户 {name}（不删除家目录）。请再次点击「确认删除用户」。"),
+            cx,
+        );
+    }
+
+    fn linux_user_confirm_delete(&mut self, cx: &mut Context<Self>) {
+        let Some(name) = self.pending_user_delete.clone() else {
+            return;
+        };
+        self.pending_user_delete = None;
+        cx.spawn(async move |this, cx| {
+            let result = shares_api::delete_linux_user(&name).await;
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok(()) => {
+                        view.share_note(format!("已删除 Linux 用户 {name}。"), cx);
+                        view.refresh_shares(cx);
+                    }
+                    Err(error) => view.share_error(format!("删除用户失败。{error}"), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn linux_user_cancel_delete(&mut self, cx: &mut Context<Self>) {
+        self.pending_user_delete = None;
+        self.share_note("已取消删除用户。".to_owned(), cx);
+    }
+
+    fn linux_password_ask(&mut self, name: String, cx: &mut Context<Self>) {
+        self.pending_user_delete = None;
+        self.pending_password_user = Some(name.clone());
+        self.share_note(
+            format!("准备为 {name} 设置 SMB 密码。输入密码后请再次点击「确认设置密码」。"),
+            cx,
+        );
+    }
+
+    fn linux_password_confirm(&mut self, cx: &mut Context<Self>) {
+        let Some(name) = self.pending_password_user.clone() else {
+            return;
+        };
+        let password = self.smb_password_field.read(cx).text().to_owned();
+        if !nas_users::valid_password(&password) {
+            self.share_error("SMB 密码需为 8-128 个字符，且不能包含换行。".to_owned(), cx);
+            return;
+        }
+        self.pending_password_user = None;
+        cx.spawn(async move |this, cx| {
+            let result = shares_api::set_samba_password(&name, &password).await;
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok(()) => {
+                        view.smb_password_field
+                            .update(cx, |field, cx| field.set_text(String::new(), cx));
+                        view.share_note(format!("已更新 {name} 的 SMB 密码。"), cx);
+                    }
+                    Err(error) => view.share_error(format!("设置 SMB 密码失败。{error}"), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn linux_password_cancel(&mut self, cx: &mut Context<Self>) {
+        self.pending_password_user = None;
+        self.smb_password_field
+            .update(cx, |field, cx| field.set_text(String::new(), cx));
+        self.share_note("已取消设置 SMB 密码。".to_owned(), cx);
+    }
+
+    fn render_shares_live(&self, _cx: &mut Context<Self>) -> impl IntoElement {
+        let admin = self.is_admin();
+        let mut actions: Vec<(String, String, RowActionKind)> = vec![(
+            "shares-reload".to_owned(),
+            "刷新共享".to_owned(),
+            RowActionKind::SharesReload,
+        )];
+        if admin {
+            actions.push((
+                "shares-create-ask".to_owned(),
+                "创建共享".to_owned(),
+                RowActionKind::SharesAskCreate,
+            ));
+            actions.push((
+                "shares-readonly".to_owned(),
+                format!("只读：{}", if self.share_read_only { "是" } else { "否" }),
+                RowActionKind::SharesToggleReadOnly,
+            ));
+        }
+        if let Some(spec) = &self.pending_share_create {
+            actions.push((
+                "shares-create-confirm".to_owned(),
+                format!("确认创建 {}", spec.name),
+                RowActionKind::SharesConfirmCreate,
+            ));
+            actions.push((
+                "shares-create-cancel".to_owned(),
+                "取消创建".to_owned(),
+                RowActionKind::SharesCancelCreate,
+            ));
+        }
+        if self.pending_share_delete.is_some() {
+            actions.push((
+                "shares-delete-confirm".to_owned(),
+                "确认删除共享".to_owned(),
+                RowActionKind::SharesConfirmDelete,
+            ));
+            actions.push((
+                "shares-delete-cancel".to_owned(),
+                "取消删除共享".to_owned(),
+                RowActionKind::SharesCancelDelete,
+            ));
+        }
+        for (index, share) in self.shares.iter().enumerate() {
+            if admin {
+                actions.push((
+                    format!("shares-{index}-delete"),
+                    format!("删除共享 {}", share.name),
+                    RowActionKind::SharesAskDelete(share.name.clone()),
+                ));
+            }
+        }
+        if admin {
+            actions.push((
+                "linux-user-create".to_owned(),
+                "创建 Linux 用户".to_owned(),
+                RowActionKind::LinuxUserCreate,
+            ));
+        }
+        for (index, user) in self.linux_users.iter().enumerate() {
+            if !admin {
+                continue;
+            }
+            let locked = user.locked == Some(true);
+            actions.push((
+                format!("linux-{index}-lock"),
+                format!("{}用户 {}", if locked { "解锁" } else { "锁定" }, user.name),
+                RowActionKind::LinuxUserToggleLock {
+                    name: user.name.clone(),
+                    locked: !locked,
+                },
+            ));
+            actions.push((
+                format!("linux-{index}-password"),
+                format!("设置 {} 的 SMB 密码", user.name),
+                RowActionKind::LinuxUserAskPassword(user.name.clone()),
+            ));
+            actions.push((
+                format!("linux-{index}-delete"),
+                format!("删除用户 {}", user.name),
+                RowActionKind::LinuxUserAskDelete(user.name.clone()),
+            ));
+        }
+        if self.pending_user_delete.is_some() {
+            actions.push((
+                "linux-delete-confirm".to_owned(),
+                "确认删除用户".to_owned(),
+                RowActionKind::LinuxUserConfirmDelete,
+            ));
+            actions.push((
+                "linux-delete-cancel".to_owned(),
+                "取消删除用户".to_owned(),
+                RowActionKind::LinuxUserCancelDelete,
+            ));
+        }
+        if self.pending_password_user.is_some() {
+            actions.push((
+                "linux-password-confirm".to_owned(),
+                "确认设置密码".to_owned(),
+                RowActionKind::LinuxUserConfirmPassword,
+            ));
+            actions.push((
+                "linux-password-cancel".to_owned(),
+                "取消设置密码".to_owned(),
+                RowActionKind::LinuxUserCancelPassword,
+            ));
+        }
+        platform::set_row_actions(
+            actions
+                .into_iter()
+                .map(|(key, label, kind)| (key, label, PlatformEvent::RowAction(kind)))
+                .collect(),
+        );
+
+        let samba = match &self.samba_status {
+            Some(status) if status.installed => {
+                format!("Samba：{} / {}", status.active_state, status.sub_state)
+            }
+            Some(_) => "Samba 未安装：共享配置会保存，但不会生效。".to_owned(),
+            None => "尚未读取 Samba 状态。".to_owned(),
+        };
+
+        let mut share_rows = div().w_full().flex().flex_col().gap_2();
+        if self.shares.is_empty() && !self.shares_loading {
+            share_rows = share_rows.child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(shell::MUTED))
+                    .child("暂无共享配置。"),
+            );
+        }
+        for (index, share) in self.shares.iter().enumerate() {
+            let mut row = div()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .p(px(12.))
+                .border_1()
+                .border_color(rgb(shell::BORDER))
+                .bg(rgb(shell::PANEL))
+                .child(
+                    div()
+                        .min_w(px(180.))
+                        .flex_1()
+                        .text_size(px(13.))
+                        .child(format!("{} · {}", share.name, share.path)),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(shell::MUTED))
+                        .child(if share.read_only { "只读" } else { "读写" }),
+                )
+                .child(div().text_sm().text_color(rgb(shell::MUTED)).child(
+                    if share.valid_users.is_empty() {
+                        "所有 SMB 用户".to_owned()
+                    } else {
+                        format!("用户 {}", share.valid_users.join(", "))
+                    },
+                ));
+            if admin {
+                row = row.child(row_button(
+                    format!("shares-{index}-delete"),
+                    "删除".to_owned(),
+                    RowActionKind::SharesAskDelete(share.name.clone()),
+                ));
+            }
+            share_rows = share_rows.child(row);
+        }
+
+        let mut user_rows = div().w_full().flex().flex_col().gap_2();
+        if self.linux_users.is_empty() && !self.shares_loading {
+            user_rows = user_rows.child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(shell::MUTED))
+                    .child("暂无 Linux 普通用户。"),
+            );
+        }
+        for (index, user) in self.linux_users.iter().enumerate() {
+            let locked = user.locked == Some(true);
+            let mut row = div()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .p(px(12.))
+                .border_1()
+                .border_color(rgb(shell::BORDER))
+                .bg(rgb(shell::PANEL))
+                .child(
+                    div()
+                        .min_w(px(160.))
+                        .flex_1()
+                        .text_size(px(13.))
+                        .child(format!("{} · UID {}", user.name, user.uid)),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(shell::MUTED))
+                        .child(if locked { "已锁定" } else { "未锁定" }),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(shell::MUTED))
+                        .child(if user.samba {
+                            "SMB 账号"
+                        } else {
+                            "无 SMB 账号"
+                        }),
+                );
+            if admin {
+                row = row
+                    .child(row_button(
+                        format!("linux-{index}-lock"),
+                        (if locked { "解锁" } else { "锁定" }).to_owned(),
+                        RowActionKind::LinuxUserToggleLock {
+                            name: user.name.clone(),
+                            locked: !locked,
+                        },
+                    ))
+                    .child(row_button(
+                        format!("linux-{index}-password"),
+                        "设置 SMB 密码".to_owned(),
+                        RowActionKind::LinuxUserAskPassword(user.name.clone()),
+                    ))
+                    .child(row_button(
+                        format!("linux-{index}-delete"),
+                        "删除".to_owned(),
+                        RowActionKind::LinuxUserAskDelete(user.name.clone()),
+                    ));
+            }
+            user_rows = user_rows.child(row);
+        }
+
+        let mut share_form = div().w_full().flex().flex_col().gap_2();
+        if admin {
+            share_form = share_form
+                .child(div().text_size(px(13.)).child("新建共享"))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(self.share_name_field.clone())
+                        .child(self.share_path_field.clone())
+                        .child(row_button(
+                            "shares-readonly".to_owned(),
+                            format!("只读：{}", if self.share_read_only { "是" } else { "否" }),
+                            RowActionKind::SharesToggleReadOnly,
+                        ))
+                        .child(row_button(
+                            "shares-create-ask".to_owned(),
+                            "准备创建".to_owned(),
+                            RowActionKind::SharesAskCreate,
+                        )),
+                )
+                .child(div().text_sm().text_color(rgb(shell::MUTED)).child(
+                    "共享路径必须位于 /data/files 或 /data/shares 之下；创建前会二次确认。",
+                ));
+        }
+        if let Some(spec) = &self.pending_share_create {
+            share_form = share_form.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_sm().child(format!(
+                        "确认创建 {} → {}（{}）",
+                        spec.name,
+                        spec.path,
+                        if spec.read_only { "只读" } else { "读写" }
+                    )))
+                    .child(row_button(
+                        "shares-create-confirm".to_owned(),
+                        "确认创建".to_owned(),
+                        RowActionKind::SharesConfirmCreate,
+                    ))
+                    .child(row_button(
+                        "shares-create-cancel".to_owned(),
+                        "取消".to_owned(),
+                        RowActionKind::SharesCancelCreate,
+                    )),
+            );
+        }
+        if let Some(name) = &self.pending_share_delete {
+            share_form = share_form.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .child(format!("确认删除共享 {name}？目录内容不会被删除。")),
+                    )
+                    .child(row_button(
+                        "shares-delete-confirm".to_owned(),
+                        "确认删除共享".to_owned(),
+                        RowActionKind::SharesConfirmDelete,
+                    ))
+                    .child(row_button(
+                        "shares-delete-cancel".to_owned(),
+                        "取消".to_owned(),
+                        RowActionKind::SharesCancelDelete,
+                    )),
+            );
+        }
+
+        let mut user_form = div().w_full().flex().flex_col().gap_2();
+        if admin {
+            user_form = user_form
+                .child(div().text_size(px(13.)).child("新建 Linux 用户"))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(self.linux_user_field.clone())
+                        .child(row_button(
+                            "linux-user-create".to_owned(),
+                            "创建用户".to_owned(),
+                            RowActionKind::LinuxUserCreate,
+                        )),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(shell::MUTED))
+                        .child("用户使用 nologin shell、无家目录；删除用户不会删除家目录。"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(self.smb_password_field.clone())
+                        .child(row_button(
+                            "linux-password-confirm".to_owned(),
+                            "确认设置密码".to_owned(),
+                            RowActionKind::LinuxUserConfirmPassword,
+                        )),
+                );
+        }
+        if let Some(name) = &self.pending_user_delete {
+            user_form = user_form.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .child(format!("确认删除 Linux 用户 {name}？不会删除家目录。")),
+                    )
+                    .child(row_button(
+                        "linux-delete-confirm".to_owned(),
+                        "确认删除用户".to_owned(),
+                        RowActionKind::LinuxUserConfirmDelete,
+                    ))
+                    .child(row_button(
+                        "linux-delete-cancel".to_owned(),
+                        "取消".to_owned(),
+                        RowActionKind::LinuxUserCancelDelete,
+                    )),
+            );
+        }
+        if let Some(name) = &self.pending_password_user {
+            user_form = user_form.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_sm().child(format!(
+                        "正在为 {name} 设置 SMB 密码；确认后密码只发送一次。"
+                    )))
+                    .child(row_button(
+                        "linux-password-confirm".to_owned(),
+                        "确认设置密码".to_owned(),
+                        RowActionKind::LinuxUserConfirmPassword,
+                    ))
+                    .child(row_button(
+                        "linux-password-cancel".to_owned(),
+                        "取消".to_owned(),
+                        RowActionKind::LinuxUserCancelPassword,
+                    )),
+            );
+        }
+
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(0x5b6675))
+                    .child(SHARES_DESCRIPTION),
+            )
+            .child(div().text_sm().child(samba))
+            .child(div().flex().flex_wrap().gap_2().child(row_button(
+                "shares-reload".to_owned(),
+                "刷新".to_owned(),
+                RowActionKind::SharesReload,
+            )))
+            .children(
+                self.shares_note
+                    .iter()
+                    .map(|note| div().text_sm().child(note.clone())),
+            )
+            .children(self.shares_error.iter().map(|error| {
+                div()
+                    .text_sm()
+                    .text_color(rgb(0x8d3b29))
+                    .child(error.clone())
+            }))
+            .when(self.shares_loading, |page| {
+                page.child(div().text_sm().child("正在读取共享配置…"))
+            })
+            .child(div().text_size(px(14.)).child("Samba 共享"))
+            .child(share_rows)
+            .child(share_form)
+            .child(div().text_size(px(14.)).child("Linux 用户与 SMB 密码"))
+            .child(user_rows)
+            .child(user_form)
     }
 
     fn files_selected_entry(&self) -> Option<&FileEntry> {
