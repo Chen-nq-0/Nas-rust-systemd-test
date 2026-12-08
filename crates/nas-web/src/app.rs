@@ -307,6 +307,8 @@ struct Prototype {
     files_error: Option<String>,
     files_note: Option<String>,
     files_selected: Option<String>,
+    /// 当前展开「更多操作」的文件路径（同一时刻只展开一行）。
+    files_more: Option<String>,
     /// 正在播删除动画的路径：先淡出收高，动画结束后再刷新列表。
     files_removing: Option<String>,
     files_preview: Option<PreviewResponse>,
@@ -647,6 +649,7 @@ impl Prototype {
             files_error: None,
             files_note: None,
             files_selected: None,
+            files_more: None,
             files_removing: None,
             files_preview: None,
             files_trash: Vec::new(),
@@ -4415,6 +4418,9 @@ impl Prototype {
                         .text_size(px(theme::V3_FS_13))
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(rgb(theme::v3().t1))
+                        .overflow_hidden()
+                        // 中段省略：保留文件名前缀与扩展名（GPUI TruncateMiddle）。
+                        .text_ellipsis_middle()
                         .child(entry.name.clone()),
                 )
                 // 大小列：固定宽度右对齐，保证同列数字对齐。
@@ -4432,6 +4438,7 @@ impl Prototype {
                     theme::V3_FS_12,
                     theme::v3().t3,
                 )))
+                // 主操作 + 「⋯」更多菜单：避免每行 4 个按钮造成拥挤。
                 .child(row_button(
                     format!("files-{index}-open"),
                     if entry.kind == FileKind::Directory {
@@ -4446,23 +4453,80 @@ impl Prototype {
                         RowActionKind::FilesPreview(entry.path.clone())
                     },
                 ))
-                .child(row_button(
-                    format!("files-{index}-select"),
-                    "选择".to_owned(),
-                    RowActionKind::FilesSelect(entry.path.clone()),
-                ))
-                .when(entry.kind == FileKind::File, |row| {
-                    row.child(row_button(
-                        format!("files-{index}-download"),
-                        "下载".to_owned(),
-                        RowActionKind::FilesDownload(entry.path.clone()),
-                    ))
-                })
-                .child(row_button(
-                    format!("files-{index}-delete"),
-                    "删除".to_owned(),
-                    RowActionKind::FilesDelete(entry.path.clone()),
-                ));
+                .child(
+                    div()
+                        .id(gpui::ElementId::Name(format!("files-{index}-more").into()))
+                        .relative()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .min_h(px(36.))
+                        .min_w(px(36.))
+                        .rounded(px(theme::V3_RADIUS_MD))
+                        .border_1()
+                        .border_color(rgb(theme::v3().hair))
+                        .cursor_pointer()
+                        .text_size(px(theme::V3_FS_13))
+                        .text_color(rgb(theme::v3().t2))
+                        .hover(|mut style| {
+                            style.background = Some(neon::row_hover_bg().into());
+                            style
+                        })
+                        .child("⋯")
+                        // 点击「⋯」展开该行的更多操作（选择/下载/删除）。
+                        .on_click(cx.listener({
+                            let path = entry.path.clone();
+                            move |view, _, _, cx| view.files_toggle_more(path.clone(), cx)
+                        }))
+                        .child(
+                            canvas(|_, _, _| (), {
+                                let key: &'static str = match index {
+                                    0 => "files-0-more",
+                                    1 => "files-1-more",
+                                    2 => "files-2-more",
+                                    3 => "files-3-more",
+                                    4 => "files-4-more",
+                                    5 => "files-5-more",
+                                    6 => "files-6-more",
+                                    7 => "files-7-more",
+                                    8 => "files-8-more",
+                                    _ => "files-n-more",
+                                };
+                                move |bounds, (), _, _| platform::position_row_action(key, bounds)
+                            })
+                            .absolute()
+                            .inset_0(),
+                        ),
+                )
+                // 展开态：在行下方显示更多操作。
+                .when(self.files_more == Some(entry.path.clone()), |row| {
+                    row.child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .pt(px(theme::V3_SPACE_2))
+                            .child(row_button(
+                                format!("files-{index}-select"),
+                                "选择".to_owned(),
+                                RowActionKind::FilesSelect(entry.path.clone()),
+                            ))
+                            .when(entry.kind == FileKind::File, |inner| {
+                                inner.child(row_button(
+                                    format!("files-{index}-download"),
+                                    "下载".to_owned(),
+                                    RowActionKind::FilesDownload(entry.path.clone()),
+                                ))
+                            })
+                            .child(row_button(
+                                format!("files-{index}-delete"),
+                                "删除".to_owned(),
+                                RowActionKind::FilesDelete(entry.path.clone()),
+                            )),
+                    )
+                });
             rows = rows.child(if removing {
                 motion::row_remove_out(format!("file-remove-{}", entry.path), row_element)
             } else {
@@ -8313,6 +8377,16 @@ impl Prototype {
         platform::announce(&message);
         self.files_note = Some(message);
         self.files_error = None;
+        cx.notify();
+    }
+
+    /// 展开/收起某一行的「更多操作」；同一时刻只展开一行。
+    fn files_toggle_more(&mut self, path: String, cx: &mut Context<Self>) {
+        self.files_more = if self.files_more.as_deref() == Some(path.as_str()) {
+            None
+        } else {
+            Some(path)
+        };
         cx.notify();
     }
 
