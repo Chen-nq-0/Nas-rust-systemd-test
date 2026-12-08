@@ -197,6 +197,8 @@ pub struct V3Palette {
     pub t2: u32,
     /// 弱文字 / 标签。
     pub t3: u32,
+    /// 长串标识符（UUID / 序列号 / 通电时间）专用，比 t3 再亮一档。
+    pub ident: u32,
     /// 弹窗遮罩（纯半透明黑，不用 backdrop-filter）。
     pub scrim: u32,
     /// 主强调色（青）。
@@ -227,6 +229,7 @@ pub const V3_DARK: V3Palette = V3Palette {
     t1: 0xe8edf5,
     t2: 0x9aa5b6,
     t3: 0x7a8496,
+    ident: 0x8b96a8,
     scrim: 0x020408c7,
     accent: NEON_CYAN,
     green: NEON_GREEN,
@@ -253,6 +256,7 @@ pub const V3_LIGHT: V3Palette = V3Palette {
     t1: 0x0f172a,
     t2: 0x52627a,
     t3: 0x8494ac,
+    ident: 0x6b7a94,
     scrim: 0x0f172ac6,
     accent: 0x0891b2,
     green: 0x059669,

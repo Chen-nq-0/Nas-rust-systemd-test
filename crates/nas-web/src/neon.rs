@@ -343,47 +343,63 @@ pub(crate) fn status_pill(label: impl Into<String>, tone: Tone) -> Div {
 ///
 /// `tone` 由占比决定（<70% 青、<90% 琥珀、否则红），`percent` 取值 0..=100。
 pub(crate) fn capacity_bar(percent: f64, tone: Tone) -> Div {
-    // 0% 时只留完整灰色轨道（表达「这里有个进度条但没用」）；
-    // 非 0% 时给至少 2% 的可视宽度，避免极低占用缩成一个点看不见。
+    // 正确性要求（用户明确）：
+    //   - 轨道始终绘制，占满宽度，颜色必须与面板有明显区分（否则「看不见」）。
+    //   - percent == 0 时**完全不画填充，也不加发光**——
+    //     0 宽元素上的 box_shadow 仍会渲染出模糊光斑，造成「0% 却有青色」的误导。
     let raw = (percent / 100.0).clamp(0.0, 1.0) as f32;
-    let ratio = if raw <= 0.0 { 0.0 } else { raw.max(0.02) };
+    let ratio = if raw <= 0.0 {
+        0.0
+    } else {
+        // 非零占比至少 2% 宽，避免极低占用缩成一个像素看不见。
+        raw.max(0.02)
+    };
     let p = theme::v3();
     // 填充用两色渐变（深色版本 -> 亮色版本），并按语义色发同色光。
     let (from, to, glow) = match tone {
-        // 低饱和青：与导航选中态的高饱和青区分开（用户要求收窄语义）。
-        Tone::Cyan => (0x0e7490_u32, 0x22d3ee, 0x3322d3ee_u32),
+        // 低饱和青：与导航选中态的高饱和青区分开（收窄语义）。
+        Tone::Cyan => (0x0e7490_u32, 0x22d3ee, 0x6622d3ee_u32),
         Tone::Green => (0x059669_u32, theme::NEON_GREEN, 0x6634d399_u32),
         Tone::Amber => (0xd97706_u32, theme::NEON_AMBER, 0x66fbbf24_u32),
         Tone::Red => (0xdc2626_u32, theme::NEON_RED, 0x66f87171_u32),
         Tone::Violet => (0x7c3aed_u32, theme::NEON_VIOLET, 0x66a78bfa_u32),
         Tone::Muted => (p.t3, p.t2, 0x334a5568_u32),
     };
-    div()
+
+    // 轨道：始终绘制，用 hair（#1E2330）而不是 sunken，
+    // 因为 sunken(#0B0E15) 与面板(#0F121B) 仅差 4 个色阶，几乎不可见。
+    let track = div()
         .relative()
         .w_full()
         .h(px(6.))
         .rounded(px(3.))
-        .bg(rgb(p.sunken))
-        .overflow_hidden()
-        .child(
-            div()
-                .absolute()
-                .left(px(0.))
-                .top(px(0.))
-                .bottom(px(0.))
-                .w(gpui::relative(ratio))
-                .rounded(px(3.))
-                .bg(linear_gradient(
-                    90.,
-                    linear_color_stop(rgb(from), 0.0),
-                    linear_color_stop(rgb(to), 1.0),
-                ))
-                .shadow(vec![
-                    BoxShadow::new(px(0.), px(0.), rgba(glow).into())
-                        .blur_radius(px(10.))
-                        .spread_radius(px(0.)),
-                ]),
-        )
+        .bg(rgb(p.hair))
+        .overflow_hidden();
+
+    if ratio <= 0.0 {
+        // 0%：只有空轨道，没有填充、没有发光。
+        return track;
+    }
+
+    track.child(
+        div()
+            .absolute()
+            .left(px(0.))
+            .top(px(0.))
+            .bottom(px(0.))
+            .w(gpui::relative(ratio))
+            .rounded(px(3.))
+            .bg(linear_gradient(
+                90.,
+                linear_color_stop(rgb(from), 0.0),
+                linear_color_stop(rgb(to), 1.0),
+            ))
+            .shadow(vec![
+                BoxShadow::new(px(0.), px(0.), rgba(glow).into())
+                    .blur_radius(px(10.))
+                    .spread_radius(px(0.)),
+            ]),
+    )
 }
 
 /// 按占用百分比选语义色。

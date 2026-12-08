@@ -4964,14 +4964,14 @@ impl Prototype {
                         .items_center()
                         .gap(px(8.))
                         .text_size(px(theme::V3_FS_12))
-                        .text_color(rgb(p.t3))
+                        .text_color(rgb(p.ident))
                         .child(neon::mono(
                             format!(
                                 "序列号 {}",
                                 disk.serial.clone().unwrap_or_else(|| "未知".to_owned())
                             ),
                             theme::V3_FS_12,
-                            p.t3,
+                            p.ident,
                         ))
                         .child("·")
                         .child(
@@ -5045,8 +5045,13 @@ impl Prototype {
                             }),
                     )
                 })
-                // 使用率行（用户指定结构）：
-                //   使用率 [████░░░░] 7%   31.8 / 447.1 GiB
+                // 使用率（用户指定结构）：
+                //   使用率                    7%   31.8 / 447.1 GiB
+                //   [████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░]
+                //
+                // 用绝对定位把左右两组分别钉在容器两端：
+                // GPUI 的 justify_between / ml_auto 在该 flex_col 子项里都不生效
+                // （实测右组始终紧贴左组），绝对定位是确定性做法。
                 .when_some(self.disk_usage_percent(disk), |card, percent| {
                     let used_total = self
                         .disk_used_total(disk)
@@ -5055,29 +5060,43 @@ impl Prototype {
                         })
                         .unwrap_or_default();
                     let tone = neon::capacity_tone(percent);
+                    let mut right = div()
+                        .absolute()
+                        .right(px(0.))
+                        .top(px(0.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(neon::pill(format!("{percent:.0}%"), tone));
+                    if !used_total.is_empty() {
+                        right = right.child(neon::mono(used_total, theme::V3_FS_12, p.t3));
+                    }
                     card.child(
                         div()
                             .w_full()
                             .flex()
-                            .items_center()
-                            .gap(px(10.))
+                            .flex_col()
+                            .gap_2()
                             .child(
                                 div()
-                                    .flex_none()
-                                    .text_size(px(theme::V3_FS_12))
-                                    .text_color(rgb(p.t3))
-                                    .child("使用率"),
+                                    .relative()
+                                    .w_full()
+                                    .h(px(22.))
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .left(px(0.))
+                                            .top(px(0.))
+                                            .h(px(22.))
+                                            .flex()
+                                            .items_center()
+                                            .text_size(px(theme::V3_FS_12))
+                                            .text_color(rgb(p.t3))
+                                            .child("使用率"),
+                                    )
+                                    .child(right),
                             )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(80.))
-                                    .child(neon::capacity_bar(percent, tone)),
-                            )
-                            .child(neon::pill(format!("{percent:.0}%"), tone))
-                            .when(!used_total.is_empty(), |row| {
-                                row.child(neon::mono(used_total, theme::V3_FS_12, p.t3))
-                            }),
+                            .child(neon::capacity_bar(percent, tone)),
                     )
                 })
                 // 分区区与上方信息用一条细分隔线隔开（用户结构里的 ────）。
@@ -5134,7 +5153,7 @@ impl Prototype {
                             .items_center()
                             .gap(px(6.))
                             .text_size(px(theme::V3_FS_11))
-                            .text_color(rgb(p.t3))
+                            .text_color(rgb(p.ident))
                             .child(Self::format_size(part.size_bytes))
                             .child("·")
                             .child(filesystem.clone())
@@ -5190,10 +5209,11 @@ impl Prototype {
                 .flex_col()
                 .gap_3()
                 .p(px(theme::V3_SPACE_5))
+                // 标题行：标题在左，百分比贴右（与磁盘卡使用率行同一节奏）。
                 .child(
                     div()
+                        .w_full()
                         .flex()
-                        .flex_wrap()
                         .items_center()
                         .gap_2()
                         .child(
@@ -5203,19 +5223,34 @@ impl Prototype {
                                 .text_color(rgb(p.t1))
                                 .child("交换空间"),
                         )
+                        .child(div().flex_1())
                         .child(neon::pill(format!("{percent:.0}%"), tone)),
                 )
                 .child(neon::capacity_bar(percent, tone))
+                // 分项说明填满空间，避免「已用/剩余」孤零零贴底。
                 .child(
                     div()
+                        .w_full()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.))
                         .text_size(px(theme::V3_FS_12))
-                        .text_color(rgb(p.t2))
+                        .text_color(rgb(p.ident))
+                        .child(format!("已用 {}", Self::format_size(used)))
+                        .child("·")
                         .child(format!(
-                            "已用 {} / {} · 剩余 {}",
-                            Self::format_size(used),
-                            Self::format_size(total),
+                            "剩余 {}",
                             Self::format_size(total.saturating_sub(used))
-                        )),
+                        ))
+                        .child("·")
+                        .child(format!("总量 {}", Self::format_size(total))),
+                )
+                .child(
+                    div()
+                        .text_size(px(theme::V3_FS_11))
+                        .text_color(rgb(p.t3))
+                        .child("本机由 zram0（压缩内存）与 swapfile 组成；swap 用尽会导致内存分配失败。"),
                 )
         });
 
