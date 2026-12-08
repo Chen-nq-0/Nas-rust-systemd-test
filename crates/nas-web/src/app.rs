@@ -16,6 +16,7 @@ use nas_protocol::{
 };
 
 use crate::dashboard::{self, MetricHistory};
+use crate::icons::{self, Icon};
 use crate::input::{
     Backspace, Copy, Cut, Delete, End, Home, Left, NextField, Paste, PreviousField, Right,
     SelectAll, Submit, TEXT_FIELD_CONTEXT, TextField,
@@ -186,6 +187,20 @@ impl Route {
             Self::Account => "nas-account",
             Self::Users => "nas-users",
             Self::Audit => "nas-audit",
+        }
+    }
+
+    fn icon(self) -> Icon {
+        match self {
+            Self::Overview => Icon::Overview,
+            Self::Files => Icon::Files,
+            Self::Storage => Icon::Storage,
+            Self::Shares => Icon::Shares,
+            Self::Network => Icon::Network,
+            Self::Tasks => Icon::Tasks,
+            Self::Account => Icon::Account,
+            Self::Users => Icon::Users,
+            Self::Audit => Icon::Audit,
         }
     }
 
@@ -1896,7 +1911,7 @@ impl Prototype {
                 .bg(rgb(shell::bg()))
                 .text_color(rgb(shell::text()))
                 .font(gpui::Font {
-                    family: "IBM Plex Sans".into(),
+                    family: "Inter".into(),
                     fallbacks: Some(gpui::FontFallbacks::from_fonts(vec![
                         "Noto Sans SC".to_owned(),
                     ])),
@@ -1914,7 +1929,7 @@ impl Prototype {
             .gap_3()
             .border_1()
             .border_color(rgb(shell::border()))
-            .rounded_md()
+            .rounded_lg()
             .bg(rgb(shell::panel()))
             .child(div().text_size(px(26.)).child(title))
             .child(
@@ -2314,7 +2329,7 @@ impl Prototype {
                 .p(px(16.))
                 .border_1()
                 .border_color(rgb(shell::border()))
-                .rounded_md()
+                .rounded_lg()
                 .bg(rgb(shell::panel()))
                 .child(
                     div()
@@ -2441,7 +2456,7 @@ impl Prototype {
             .p(px(20.))
             .border_1()
             .border_color(rgb(shell::border()))
-            .rounded_md()
+            .rounded_lg()
             .bg(rgb(shell::panel()))
             .flex()
             .flex_col()
@@ -2504,7 +2519,7 @@ impl Prototype {
             .p(px(20.))
             .border_1()
             .border_color(rgb(shell::border()))
-            .rounded_md()
+            .rounded_lg()
             .bg(rgb(shell::panel()))
             .flex()
             .flex_col()
@@ -2995,7 +3010,7 @@ impl Prototype {
             .p(px(16.))
             .border_1()
             .border_color(rgb(shell::border()))
-            .rounded_md()
+            .rounded_lg()
             .bg(rgb(shell::panel()))
             .child(
                 div()
@@ -3078,7 +3093,7 @@ fn network_service_card(service: &NetworkServiceState) -> impl IntoElement {
         .p(px(16.))
         .border_1()
         .border_color(rgb(shell::border()))
-        .rounded_md()
+        .rounded_lg()
         .bg(rgb(shell::panel()))
         .child(div().text_size(px(13.)).child(service.unit.clone()))
         .child(
@@ -3126,12 +3141,12 @@ fn row_button(key: String, label: String, event: RowActionKind) -> gpui::Statefu
         .flex()
         .items_center()
         .justify_center()
-        .min_h(px(48.))
-        .min_w(px(48.))
-        .px(px(16.))
+        .min_h(px(44.))
+        .min_w(px(44.))
+        .px(px(14.))
+        .rounded_lg()
         .border_1()
-        .border_color(rgb(shell::border_strong()))
-        .rounded_md()
+        .border_color(rgb(shell::border()))
         .bg(rgb(shell::panel()))
         .text_color(rgb(shell::text()))
         .cursor_pointer()
@@ -3159,12 +3174,10 @@ fn primary_button(key: String, label: String, event: RowActionKind) -> gpui::Sta
         .flex()
         .items_center()
         .justify_center()
-        .min_h(px(48.))
-        .min_w(px(48.))
-        .px(px(20.))
-        .border_1()
-        .border_color(rgb(shell::accent()))
-        .rounded_md()
+        .min_h(px(44.))
+        .min_w(px(44.))
+        .px(px(18.))
+        .rounded_lg()
         .bg(rgb(shell::accent()))
         .text_color(rgb(shell::accent_text()))
         .cursor_pointer()
@@ -3196,12 +3209,10 @@ fn danger_button(key: String, label: String, event: RowActionKind) -> gpui::Stat
         .flex()
         .items_center()
         .justify_center()
-        .min_h(px(48.))
-        .min_w(px(48.))
-        .px(px(16.))
-        .border_1()
-        .border_color(rgb(shell::danger()))
-        .rounded_md()
+        .min_h(px(44.))
+        .min_w(px(44.))
+        .px(px(14.))
+        .rounded_lg()
         .bg(rgb(shell::danger_soft()))
         .text_color(rgb(shell::danger()))
         .cursor_pointer()
@@ -3218,6 +3229,50 @@ fn danger_button(key: String, label: String, event: RowActionKind) -> gpui::Stat
         .on_click(move |_, _, _| {
             let _ = platform::events_sender().try_send(PlatformEvent::RowAction(event.clone()));
         })
+}
+
+/// 侧栏导航项：图标 + 文字，选中为强调色胶囊，悬停为浅灰。
+fn nav_control(
+    id: &'static str,
+    label: &'static str,
+    icon: Icon,
+    current: bool,
+    compact: bool,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .relative()
+        .flex()
+        .items_center()
+        .gap_2()
+        .when(!compact, |item| item.w_full())
+        .min_w(px(48.))
+        .min_h(px(44.))
+        .px(px(12.))
+        .rounded_lg()
+        .bg(if current {
+            rgb(shell::accent())
+        } else {
+            rgb(shell::sidebar())
+        })
+        .text_color(rgb(if current { 0xffffff } else { shell::text() }))
+        .cursor_pointer()
+        .when(!current, |item| {
+            item.hover(|style| style.bg(rgb(shell::subtle())))
+        })
+        .child(icons::nav_icon(
+            icon,
+            if current { 0xffffff } else { shell::muted() },
+        ))
+        .child(div().text_size(px(13.)).child(label))
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, (), _, _| platform::position_row_action(id, bounds),
+            )
+            .absolute()
+            .inset_0(),
+        )
 }
 
 fn control(id: &'static str, label: &'static str, current: bool) -> gpui::Stateful<gpui::Div> {
@@ -3312,8 +3367,14 @@ impl Render for Prototype {
                     .into_iter()
                     .filter(move |route| !route.admin_only() || admin)
                     .map(|route| {
-                        control(route.link_id(), route.title(), route == self.route)
-                            .on_click(move |_, _, _| platform::navigate(route.path()))
+                        nav_control(
+                            route.link_id(),
+                            route.title(),
+                            route.icon(),
+                            route == self.route,
+                            compact,
+                        )
+                        .on_click(move |_, _, _| platform::navigate(route.path()))
                     }),
             )
             .child(
@@ -3410,12 +3471,16 @@ pub fn start() {
     gpui_platform::web_init();
     platform::watch_graphics_startup();
     gpui_platform::single_threaded_web().run(|cx: &mut App| {
-        let latin = include_bytes!("../assets/fonts/IBMPlexSans-Regular.ttf").as_slice();
+        let regular = include_bytes!("../assets/fonts/Inter-Regular.ttf").as_slice();
+        let medium = include_bytes!("../assets/fonts/Inter-Medium.ttf").as_slice();
+        let semibold = include_bytes!("../assets/fonts/Inter-SemiBold.ttf").as_slice();
         let chinese = include_bytes!("../assets/fonts/NotoSansSC-Regular.ttf").as_slice();
-        if let Err(error) = cx
-            .text_system()
-            .add_fonts(vec![Cow::Borrowed(latin), Cow::Borrowed(chinese)])
-        {
+        if let Err(error) = cx.text_system().add_fonts(vec![
+            Cow::Borrowed(regular),
+            Cow::Borrowed(medium),
+            Cow::Borrowed(semibold),
+            Cow::Borrowed(chinese),
+        ]) {
             platform::show_startup_error(
                 "无法加载原型字体。请重新加载页面。",
                 &format!("{error:#}"),
@@ -3768,12 +3833,10 @@ impl Prototype {
 
         let mut rows = div().w_full().flex().flex_col().gap_2();
         if self.files_entries.is_empty() && !self.files_loading {
-            rows = rows.child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(shell::muted()))
-                    .child("此目录为空。可用「上传」或拖放添加内容。"),
-            );
+            rows = rows.child(shell::empty_state(
+                "此目录为空",
+                "使用「上传」或拖放文件添加内容。",
+            ));
         }
         for (index, entry) in self.files_entries.iter().enumerate() {
             let kind = match entry.kind {
@@ -4005,7 +4068,7 @@ impl Prototype {
                         "上级".to_owned(),
                         RowActionKind::FilesUp,
                     ))
-                    .child(row_button(
+                    .child(primary_button(
                         "files-upload".to_owned(),
                         "上传".to_owned(),
                         RowActionKind::FilesUpload,
@@ -4349,7 +4412,7 @@ impl Prototype {
                 .p(px(16.))
                 .border_1()
                 .border_color(rgb(shell::border()))
-                .rounded_md()
+                .rounded_lg()
                 .bg(rgb(shell::panel()))
                 .child(
                     div()
@@ -5381,7 +5444,7 @@ impl Prototype {
                 .p(px(16.))
                 .border_1()
                 .border_color(rgb(shell::border()))
-                .rounded_md()
+                .rounded_lg()
                 .bg(rgb(shell::panel()))
                 .child(
                     div()
@@ -5441,7 +5504,7 @@ impl Prototype {
                 .p(px(16.))
                 .border_1()
                 .border_color(rgb(shell::border()))
-                .rounded_md()
+                .rounded_lg()
                 .bg(rgb(shell::panel()))
                 .child(
                     div()
@@ -5685,7 +5748,7 @@ impl Prototype {
                     .p(px(10.))
                     .border_1()
                     .border_color(rgb(shell::border()))
-                    .rounded_md()
+                    .rounded_lg()
                     .bg(rgb(shell::panel()))
                     .child(
                         div()
@@ -5958,7 +6021,7 @@ impl Prototype {
                     .p(px(16.))
                     .border_1()
                     .border_color(rgb(shell::border()))
-                    .rounded_md()
+                    .rounded_lg()
                     .bg(rgb(shell::panel()))
                     .child(
                         div()
@@ -5980,24 +6043,31 @@ impl Prototype {
                                         .child("环回"),
                                 )
                             })
-                            .child({
-                                let state = interface
-                                    .operstate
-                                    .clone()
-                                    .unwrap_or_else(|| "未知".to_owned());
-                                let color = match state.as_str() {
-                                    "up" => shell::success(),
-                                    "down" | "lowerlayerdown" | "notpresent" => shell::danger(),
-                                    _ => shell::muted(),
-                                };
-                                div()
-                                    .px(px(8.))
-                                    .py(px(2.))
-                                    .rounded_md()
-                                    .bg(rgb(shell::subtle()))
-                                    .text_sm()
-                                    .text_color(rgb(color))
-                                    .child(state)
+                            .when(interface.name != "lo", |row| {
+                                row.child({
+                                    let state = interface
+                                        .operstate
+                                        .clone()
+                                        .unwrap_or_else(|| "未知".to_owned());
+                                    let color = match state.as_str() {
+                                        "up" => shell::success(),
+                                        "down" | "lowerlayerdown" | "notpresent" => shell::danger(),
+                                        _ => shell::muted(),
+                                    };
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .min_h(px(20.))
+                                        .px(px(8.))
+                                        .rounded_full()
+                                        .border_1()
+                                        .border_color(rgb(color))
+                                        .bg(rgb(shell::subtle()))
+                                        .text_size(px(11.))
+                                        .text_color(rgb(color))
+                                        .child(state)
+                                })
                             })
                             .when(interface.carrier == Some(false), |row| {
                                 row.child(
@@ -6107,9 +6177,15 @@ impl Prototype {
                 .flex()
                 .flex_col()
                 .gap_1()
+                .p(px(16.))
+                .rounded_lg()
+                .border_1()
+                .border_color(rgb(shell::border()))
+                .bg(rgb(shell::panel()))
                 .child(
                     div()
-                        .text_size(px(13.))
+                        .text_size(px(14.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
                         .child(format!("DNS（{}）", overview.dns.source)),
                 )
                 .child(div().text_sm().child(format!(
@@ -6480,7 +6556,7 @@ impl Prototype {
                         .p(px(16.))
                         .border_1()
                         .border_color(rgb(shell::border()))
-                        .rounded_md()
+                        .rounded_lg()
                         .bg(rgb(shell::panel()))
                         .child(
                             div()
@@ -6555,7 +6631,7 @@ impl Prototype {
                     .p(px(16.))
                     .border_1()
                     .border_color(rgb(shell::border()))
-                    .rounded_md()
+                    .rounded_lg()
                     .bg(rgb(shell::panel()))
                     .child(
                         div()
@@ -6640,7 +6716,7 @@ impl Prototype {
             .p(px(16.))
             .border_1()
             .border_color(rgb(shell::border()))
-            .rounded_md()
+            .rounded_lg()
             .bg(rgb(shell::panel()))
             .child(div().text_sm().text_color(rgb(shell::muted())).child(
                 "候选配置只允许 .network 文件；应用后必须在 120 秒内确认，否则系统自动恢复旧配置。\
@@ -6703,7 +6779,7 @@ impl Prototype {
                 .p(px(16.))
                 .border_1()
                 .border_color(rgb(shell::border()))
-                .rounded_md()
+                .rounded_lg()
                 .bg(rgb(shell::panel()))
                 .child(
                     div()

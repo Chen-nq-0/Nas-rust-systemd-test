@@ -4,6 +4,12 @@ use gpui::{Div, Font, FontFallbacks, FontWeight, Window, div, prelude::*, px, rg
 
 use crate::{platform::ServerStatus, theme};
 
+pub(super) fn sidebar() -> u32 {
+    theme::palette().sidebar
+}
+pub(super) fn sidebar_highlight() -> u32 {
+    theme::palette().sidebar_highlight
+}
 pub(super) fn panel() -> u32 {
     theme::palette().panel
 }
@@ -71,7 +77,7 @@ pub(super) fn card() -> Div {
 pub(super) fn section_title(label: impl Into<String>) -> Div {
     div()
         .mt(px(12.))
-        .text_size(px(16.))
+        .text_size(px(17.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(text()))
         .child(label.into())
@@ -126,10 +132,10 @@ pub(super) fn layout(
         .flex_none()
         .gap_4()
         .p(px(16.))
-        .bg(rgb(panel()))
-        .border_color(rgb(border()))
+        .bg(rgb(sidebar()))
+        .border_color(rgb(sidebar_highlight()))
         .when(compact, |sidebar| sidebar.w_full().border_b_1())
-        .when(!compact, |sidebar| sidebar.w(px(192.)).border_r_1())
+        .when(!compact, |sidebar| sidebar.w(px(216.)).border_r_1())
         .child(div().text_size(px(22.)).child("Rust NAS"))
         .child(navigation);
     let content = div()
@@ -148,7 +154,12 @@ pub(super) fn layout(
                 .pb(px(16.))
                 .border_b_1()
                 .border_color(rgb(border()))
-                .child(div().text_size(px(28.)).child(title))
+                .child(
+                    div()
+                        .text_size(px(24.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title),
+                )
                 .child(
                     div()
                         .px(px(10.))
@@ -160,7 +171,7 @@ pub(super) fn layout(
                         .child(status.label()),
                 ),
         )
-        .child(div().w_full().max_w(px(960.)).child(page));
+        .child(div().w_full().max_w(px(900.)).child(page));
     div()
         .id("prototype")
         .size_full()
@@ -168,7 +179,7 @@ pub(super) fn layout(
         .bg(rgb(bg()))
         .text_color(rgb(text()))
         .font(Font {
-            family: "IBM Plex Sans".into(),
+            family: "Inter".into(),
             fallbacks: Some(FontFallbacks::from_fonts(vec!["Noto Sans SC".to_owned()])),
             ..Default::default()
         })
