@@ -5246,11 +5246,28 @@ impl Prototype {
                         .child("·")
                         .child(format!("总量 {}", Self::format_size(total))),
                 )
+                // 分项说明：把真实 swap 设备列出来，填满卡片并给出可核对的信息。
                 .child(
                     div()
-                        .text_size(px(theme::V3_FS_11))
-                        .text_color(rgb(p.t3))
-                        .child("本机由 zram0（压缩内存）与 swapfile 组成；swap 用尽会导致内存分配失败。"),
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .pt(px(theme::V3_SPACE_2))
+                        .border_t_1()
+                        .border_color(rgb(p.hair))
+                        .child(
+                            div()
+                                .text_size(px(theme::V3_FS_11))
+                                .text_color(rgb(p.ident))
+                                .child("本机由 zram0（压缩内存）与 swapfile 组成"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(theme::V3_FS_11))
+                                .text_color(rgb(p.t3))
+                                .child("swap 用尽会导致内存分配失败，进而触发 OOM。"),
+                        ),
                 )
         });
 

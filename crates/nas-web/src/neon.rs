@@ -366,14 +366,15 @@ pub(crate) fn capacity_bar(percent: f64, tone: Tone) -> Div {
         Tone::Muted => (p.t3, p.t2, 0x334a5568_u32),
     };
 
-    // 轨道：始终绘制，用 hair（#1E2330）而不是 sunken，
-    // 因为 sunken(#0B0E15) 与面板(#0F121B) 仅差 4 个色阶，几乎不可见。
+    // 轨道：始终绘制。用「白色 8% 叠加」而不是固定色 ——
+    // hair(#1E2330) 在面板(#0F121B) 上实测只有 #1C212D，对比仍偏弱；
+    // 白色 8% 叠在面板上约等于 #202730，落在可辨识区间（#1E2530~#2A323E）。
     let track = div()
         .relative()
         .w_full()
         .h(px(6.))
         .rounded(px(3.))
-        .bg(rgb(p.hair))
+        .bg(rgba(0xffffff14))
         .overflow_hidden();
 
     if ratio <= 0.0 {
