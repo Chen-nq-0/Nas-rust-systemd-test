@@ -5,100 +5,97 @@ use gpui::{Div, Font, FontFallbacks, FontWeight, Window, div, prelude::*, px, rg
 use crate::{neon, platform::ServerStatus, theme};
 
 pub(super) fn sidebar() -> u32 {
-    theme::palette().sidebar
+    theme::v3().surface
 }
 #[allow(dead_code)]
 pub(super) fn sidebar_highlight() -> u32 {
-    theme::palette().sidebar_highlight
+    theme::v3().hair
 }
 #[allow(dead_code)]
 pub(super) fn field() -> u32 {
-    theme::palette().field
+    theme::v3().sunken
 }
 pub(super) fn accent_hover() -> u32 {
-    theme::palette().accent_hover
+    theme::v3().accent
 }
 pub(super) fn panel() -> u32 {
-    theme::palette().panel
+    theme::v3().surface
 }
 pub(super) fn border() -> u32 {
-    theme::palette().border
+    theme::v3().hair
 }
 pub(super) fn muted() -> u32 {
-    theme::palette().muted
+    theme::v3().t2
 }
 pub(super) fn text() -> u32 {
-    theme::palette().text
+    theme::v3().t1
 }
 #[allow(dead_code)]
 pub(super) fn bg() -> u32 {
-    theme::palette().bg
+    theme::v3().bg
 }
 pub(super) fn success() -> u32 {
-    theme::palette().success
+    theme::v3().green
 }
 pub(super) fn danger() -> u32 {
-    theme::palette().danger
+    theme::v3().red
 }
 pub(super) fn warning() -> u32 {
-    theme::palette().warning
+    theme::v3().amber
 }
 pub(super) fn accent() -> u32 {
-    theme::palette().accent
+    theme::v3().accent
 }
 pub(super) fn accent_text() -> u32 {
-    theme::palette().accent_text
+    0x05121a
 }
 pub(super) fn subtle() -> u32 {
-    theme::palette().subtle
+    theme::v3().sunken
 }
 pub(super) fn border_strong() -> u32 {
-    theme::palette().border_strong
+    theme::v3().hair_2
 }
 pub(super) fn accent_soft() -> u32 {
-    theme::palette().accent_soft
+    theme::v3().cyan_dim
 }
 pub(super) fn accent_soft_border() -> u32 {
-    theme::palette().accent_soft_border
+    theme::v3().hair_2
 }
 pub(super) fn warning_soft() -> u32 {
-    theme::palette().warning_soft
+    theme::v3().amber_dim
 }
 pub(super) fn danger_soft() -> u32 {
-    theme::palette().danger_soft
+    theme::v3().red_dim
 }
 
 /// 统一卡片：panel 背景、1px 边框、12 圆角、16 内边距、轻阴影。
 pub(super) fn card() -> Div {
+    // v3：实色面板 + 细边框 + 14px 圆角 + 顶部高光线 + 深阴影。
+    let p = theme::v3();
     div()
+        .relative()
+        .overflow_hidden()
         .w_full()
         .flex()
         .flex_col()
-        .gap_2()
-        .p(px(16.))
+        .gap_3()
+        .p(px(theme::V3_SPACE_4))
         .border_1()
-        .border_color(rgb(border()))
-        .rounded(px(12.))
-        .bg(rgb(panel()))
-        .shadow(card_shadow())
+        .border_color(rgb(p.hair))
+        .rounded(px(theme::V3_RADIUS_XL))
+        .bg(rgb(p.surface))
+        .shadow(neon::panel_shadow())
+        .child(neon::top_highlight())
 }
 
 /// macOS 式卡片阴影：低透明度、大模糊半径，让内容浮在背景上。
 pub(super) fn card_shadow() -> Vec<gpui::BoxShadow> {
-    vec![
-        gpui::BoxShadow::new(px(0.), px(8.), gpui::hsla(0., 0., 0., 0.06))
-            .blur_radius(px(24.))
-            .spread_radius(px(-4.)),
-    ]
+    neon::panel_shadow()
 }
 
 #[allow(dead_code)]
 pub(super) fn hover_shadow() -> Vec<gpui::BoxShadow> {
-    vec![
-        gpui::BoxShadow::new(px(0.), px(12.), gpui::hsla(0., 0., 0., 0.12))
-            .blur_radius(px(28.))
-            .spread_radius(px(-4.)),
-    ]
+    neon::panel_hover_shadow()
 }
 
 /// 区块标题：统一 16 号与顶部留白。
@@ -118,23 +115,31 @@ pub(super) fn hint(label: impl Into<String>) -> Div {
 
 /// 空状态：说明为什么为空，并给出下一步。
 pub(super) fn empty_state(title: impl Into<String>, hint_text: impl Into<String>) -> Div {
+    // v3 空状态：实色面板 + 细边框，标题主色、说明次色。
+    let p = theme::v3();
     div()
         .w_full()
         .flex()
         .flex_col()
-        .gap_1()
-        .p(px(16.))
+        .gap_2()
+        .p(px(theme::V3_SPACE_6))
         .border_1()
-        .border_color(rgb(border()))
-        .rounded_md()
-        .bg(rgb(subtle()))
+        .border_color(rgb(p.hair))
+        .rounded(px(theme::V3_RADIUS_LG))
+        .bg(rgb(p.surface))
         .child(
             div()
-                .text_size(px(14.))
-                .text_color(rgb(text()))
+                .text_size(px(theme::V3_FS_14))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(p.t1))
                 .child(title.into()),
         )
-        .child(hint(hint_text.into()))
+        .child(
+            div()
+                .text_size(px(theme::V3_FS_12))
+                .text_color(rgb(p.t2))
+                .child(hint_text.into()),
+        )
 }
 
 pub(super) fn compact(window: &Window) -> bool {
@@ -154,7 +159,9 @@ pub(super) fn layout(
         .flex_col()
         .flex_none()
         .gap_4()
-        .p(px(16.))
+        .p(px(theme::V3_SPACE_4))
+        // 侧栏比背景略亮一档（背景 #05060A / 侧栏 surface / 面板 surface），
+        // 靠 1px 分隔线拉开层次，避免与内容区面板同色糊成一片。
         .bg(rgb(theme::v3().surface))
         .border_color(rgb(theme::v3().hair))
         .when(compact, |sidebar| sidebar.w_full().border_b_1())
@@ -174,9 +181,9 @@ pub(super) fn layout(
                 .flex_wrap()
                 .items_center()
                 .gap_3()
-                .pb(px(16.))
+                .pb(px(theme::V3_SPACE_4))
                 .border_b_1()
-                .border_color(rgb(border()))
+                .border_color(rgb(theme::v3().hair))
                 .child(
                     // 标题光晕（方案 B）：8px 圆角矩形 + 低 alpha 青色 box-shadow。
                     div()

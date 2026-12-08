@@ -299,6 +299,9 @@ pub struct Palette {
     pub danger_soft: u32,
 }
 
+/// 旧 macOS 调色板（遗留）。v3 起全部页面改用 `V3_DARK`/`V3_LIGHT`，
+/// 这里保留定义仅为将来可能的「经典主题」选项，不再被读取。
+#[allow(dead_code)]
 pub const LIGHT: Palette = Palette {
     bg: 0xf6f5f3,
     field: 0xefeff2,
@@ -322,6 +325,7 @@ pub const LIGHT: Palette = Palette {
     danger_soft: 0xffe5e3,
 };
 
+#[allow(dead_code)]
 pub const DARK: Palette = Palette {
     bg: 0x1c1c1e,
     field: 0x3a3a3c,
@@ -428,6 +432,7 @@ pub fn reduced_motion() -> bool {
 }
 
 /// 返回当前主题的颜色令牌。
+#[allow(dead_code)]
 pub fn palette() -> &'static Palette {
     if dark() { &DARK } else { &LIGHT }
 }

@@ -344,6 +344,15 @@ pub(crate) fn status_pill(label: impl Into<String>, tone: Tone) -> Div {
 pub(crate) fn capacity_bar(percent: f64, tone: Tone) -> Div {
     let ratio = (percent / 100.0).clamp(0.0, 1.0) as f32;
     let p = theme::v3();
+    // 填充用两色渐变（深色版本 -> 亮色版本），并按语义色发同色光。
+    let (from, to, glow) = match tone {
+        Tone::Cyan => (0x0891b2_u32, theme::NEON_CYAN, 0x6622d3ee_u32),
+        Tone::Green => (0x059669_u32, theme::NEON_GREEN, 0x6634d399_u32),
+        Tone::Amber => (0xd97706_u32, theme::NEON_AMBER, 0x66fbbf24_u32),
+        Tone::Red => (0xdc2626_u32, theme::NEON_RED, 0x66f87171_u32),
+        Tone::Violet => (0x7c3aed_u32, theme::NEON_VIOLET, 0x66a78bfa_u32),
+        Tone::Muted => (p.t3, p.t2, 0x334a5568_u32),
+    };
     div()
         .relative()
         .w_full()
@@ -359,10 +368,14 @@ pub(crate) fn capacity_bar(percent: f64, tone: Tone) -> Div {
                 .bottom(px(0.))
                 .w(gpui::relative(ratio))
                 .rounded(px(3.))
-                .bg(rgb(tone.fg()))
+                .bg(linear_gradient(
+                    90.,
+                    linear_color_stop(rgb(from), 0.0),
+                    linear_color_stop(rgb(to), 1.0),
+                ))
                 .shadow(vec![
-                    BoxShadow::new(px(0.), px(0.), rgba(0x3322d3ee).into())
-                        .blur_radius(px(8.))
+                    BoxShadow::new(px(0.), px(0.), rgba(glow).into())
+                        .blur_radius(px(10.))
                         .spread_radius(px(0.)),
                 ]),
         )
@@ -377,6 +390,20 @@ pub(crate) fn capacity_tone(percent: f64) -> Tone {
     } else {
         Tone::Cyan
     }
+}
+
+/// 数值/标识用等宽风格文本（IBM Plex Sans）。
+///
+/// 用于容量、百分比、序列号、IP、速率等，避免数字宽度跳动。
+pub(crate) fn mono(text: impl Into<gpui::SharedString>, size: f32, color: u32) -> Div {
+    div()
+        .font(gpui::Font {
+            family: "IBM Plex Sans".into(),
+            ..Default::default()
+        })
+        .text_size(px(size))
+        .text_color(rgb(color))
+        .child(text.into())
 }
 
 /// 面板容器：实色底 + 细边框 + 圆角 + 阴影 + 顶部高光线。

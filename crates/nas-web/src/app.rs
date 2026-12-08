@@ -3823,11 +3823,14 @@ pub fn start() {
         let medium = include_bytes!("../assets/fonts/Inter-Medium.ttf").as_slice();
         let semibold = include_bytes!("../assets/fonts/Inter-SemiBold.ttf").as_slice();
         let chinese = include_bytes!("../assets/fonts/NotoSansSC-Regular.ttf").as_slice();
+        // 数值、IP、序列号用 IBM Plex Sans：字面比 Inter 更规整，数字等宽感更好。
+        let mono = include_bytes!("../assets/fonts/IBMPlexSans-Regular.ttf").as_slice();
         if let Err(error) = cx.text_system().add_fonts(vec![
             Cow::Borrowed(regular),
             Cow::Borrowed(medium),
             Cow::Borrowed(semibold),
             Cow::Borrowed(chinese),
+            Cow::Borrowed(mono),
         ]) {
             platform::show_startup_error(
                 "无法加载原型字体。请重新加载页面。",
@@ -4852,7 +4855,12 @@ impl Prototype {
                             },
                         ))
                         .child(
+                            // 容量保留数字滚动动画，字体用等宽风格。
                             div()
+                                .font(gpui::Font {
+                                    family: "IBM Plex Sans".into(),
+                                    ..Default::default()
+                                })
                                 .text_size(px(theme::V3_FS_13))
                                 .text_color(rgb(p.t2))
                                 .child(motion::animated_bytes(
@@ -4889,20 +4897,21 @@ impl Prototype {
                         ),
                 )
                 .child(
-                    // 序列号用等宽风格的小字，视觉上更像硬件标识。
-                    div()
-                        .text_size(px(theme::V3_FS_12))
-                        .text_color(rgb(p.t3))
-                        .child(format!(
-                            "序列号 {}",
+                    // 序列号用等宽字体，视觉上更像硬件标识。
+                    neon::mono(
+                        format!(
+                            "SN {}",
                             disk.serial.clone().unwrap_or_else(|| "未知".to_owned())
-                        )),
+                        ),
+                        theme::V3_FS_12,
+                        p.t3,
+                    ),
                 )
                 // 内嵌 SMART 健康（有缓存才显示；未查询时只留按钮）。
                 .when_some(self.storage_smart.get(&disk.name), |card, health| {
                     let (verdict, tone) = match health.passed {
-                        Some(true) => ("SMART 通过".to_owned(), neon::Tone::Green),
-                        Some(false) => ("SMART 异常".to_owned(), neon::Tone::Red),
+                        Some(true) => ("健康".to_owned(), neon::Tone::Green),
+                        Some(false) => ("异常".to_owned(), neon::Tone::Red),
                         None => (
                             health
                                 .message
@@ -4932,7 +4941,8 @@ impl Prototype {
                             .flex_wrap()
                             .items_center()
                             .gap_2()
-                            .child(neon::pill(verdict, tone))
+                            // 健康状态用带呼吸点的胶囊（用户指定 status_pill）。
+                            .child(neon::status_pill(verdict, tone))
                             .when(!details.is_empty(), |row| {
                                 row.child(
                                     div()
