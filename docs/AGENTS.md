@@ -98,8 +98,7 @@
 
 ### 3.2 第二阶段
 
--   容器应用中心：应用目录、安装、启动、停止、重启、日志、更新和卸载。
--   Docker Compose 项目管理；应用配置、数据目录和端口映射必须清晰可见。
+-   应用中心/容器应用：不实施（M7 已取消，理由见 `docs/DECISIONS.md` D022）。
 -   磁盘告警、容量告警、服务异常告警。
 -   文件回收站和可配置的清理策略。
 -   网络服务集成：可管理已安装的 DAE、Mihomo、Magpie
@@ -162,7 +161,7 @@ nas-privd (Rust, root, narrow permissions)
   └── approved external tool adapters
 
 Linux services:
-systemd · systemd-networkd · XFS · Samba · NFS · Docker/Compose
+systemd · systemd-networkd · XFS · Samba · NFS
 ```
 
 ### 4.1 后端进程
@@ -337,8 +336,7 @@ revision；禁止混用不同 fork 或不同版本的 crate。不得仅因某个
 -   NFS：通过系统 NFS 服务管理。
 -   磁盘健康：集成 `smartctl` 和 `nvme-cli`。
 -   文件系统：当前以 XFS 为基线，使用 UUID 和明确挂载点。
--   容器：第一版优先支持 Docker Engine +
-    Compose；将运行时抽象成接口，为未来 Podman/Quadlet 留出空间。
+-   容器：不引入容器运行时；M7 应用中心已取消，理由见 `docs/DECISIONS.md` D022。
 -   网络：systemd-networkd 是网络配置的权威来源；防火墙优先使用
     nftables。
 
@@ -365,7 +363,7 @@ rust-nas/
 │   ├── nas-network/       # networkd、接口、路由、防火墙
 │   ├── nas-system/        # systemd、指标、日志、主机信息
 │   ├── nas-shares/        # Samba/NFS 适配
-│   ├── nas-apps/          # Compose 应用管理
+│   ├── nas-apps/          # 不实现（M7 应用中心已取消）
 │   ├── nas-jobs/          # 后台任务与调度
 │   ├── nas-audit/         # 操作审计
 │   ├── nas-privd/         # root 特权助手
@@ -633,9 +631,9 @@ API；普通用户不能执行管理员操作；特权接口不能执行任意�
 
 -   systemd-networkd 信息展示和受保护的配置变更。
 -   网络变更回滚。
--   Docker Compose 应用管理、日志和状态。
+-   应用中心：不实施（M7 已取消，见 `docs/DECISIONS.md` D022）。
 
-验收：网络变更失败可以自动回滚；应用生命周期操作有状态、日志和失败原因。
+验收：网络变更失败可以自动回滚，变更可审计。
 
 ### M4：产品化
 
