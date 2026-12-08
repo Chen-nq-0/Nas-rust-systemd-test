@@ -221,6 +221,11 @@ pub(crate) fn storage_set(key: &str, value: &str) {
     }
 }
 
+/// 系统是否偏好深色（`prefers-color-scheme: dark`）。
+///
+/// v3 起默认主题固定为深色、不再跟随系统，因此当前无调用方；
+/// 保留该平台能力，供将来「跟随系统」选项或首次访问引导使用。
+#[allow(dead_code)]
 pub(crate) fn prefers_dark() -> bool {
     web_sys::window()
         .and_then(|window| {

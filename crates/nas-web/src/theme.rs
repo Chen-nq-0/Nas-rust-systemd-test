@@ -31,23 +31,26 @@ pub enum ThemeMode {
 impl ThemeMode {
     pub fn label(self) -> &'static str {
         match self {
-            Self::System => "跟随系统",
+            Self::System => "深色（默认）",
             Self::Light => "浅色",
             Self::Dark => "深色",
         }
     }
 
+    /// 主题只有两态：深色（默认）与浅色。
+    ///
+    /// `System` 是旧版本遗留值（localStorage 里可能是 "system"），
+    /// 现按深色处理，并在切换时归一化掉，不再进入循环。
     fn next(self) -> Self {
         match self {
-            Self::System => Self::Light,
+            Self::System | Self::Dark => Self::Light,
             Self::Light => Self::Dark,
-            Self::Dark => Self::System,
         }
     }
 
     fn key(self) -> &'static str {
         match self {
-            Self::System => "system",
+            Self::System => "dark",
             Self::Light => "light",
             Self::Dark => "dark",
         }
@@ -342,16 +345,14 @@ pub const DARK: Palette = Palette {
 struct Settings {
     mode: ThemeMode,
     motion: MotionMode,
-    system_dark: bool,
     system_reduce: bool,
 }
 
 thread_local! {
     static SETTINGS: RefCell<Settings> = const {
         RefCell::new(Settings {
-            mode: ThemeMode::System,
+            mode: ThemeMode::Dark,
             motion: MotionMode::System,
-            system_dark: false,
             system_reduce: false,
         })
     };
@@ -359,11 +360,10 @@ thread_local! {
 
 /// 从 localStorage 与系统偏好初始化；页面启动时调用一次。
 pub fn init() {
-    let system_dark = platform::prefers_dark();
     let system_reduce = platform::prefers_reduced_motion();
     let mode = platform::storage_get("nas-theme")
         .map(|value| ThemeMode::parse(&value))
-        .unwrap_or(ThemeMode::System);
+        .unwrap_or(ThemeMode::Dark);
     let motion = platform::storage_get("nas-motion")
         .map(|value| MotionMode::parse(&value))
         .unwrap_or(MotionMode::System);
@@ -371,7 +371,6 @@ pub fn init() {
         *settings.borrow_mut() = Settings {
             mode,
             motion,
-            system_dark,
             system_reduce,
         };
     });
@@ -405,7 +404,10 @@ pub fn dark() -> bool {
         match settings.mode {
             ThemeMode::Dark => true,
             ThemeMode::Light => false,
-            ThemeMode::System => settings.system_dark,
+            // v3 以深色为主、浅色为备选：`System` 一律按深色处理，
+            // 系统为浅色时也不自动切浅色（避免用户首次打开看到削弱版观感）。
+            // 想用浅色请在设置里显式切到「浅色」。
+            ThemeMode::System => true,
         }
     })
 }
