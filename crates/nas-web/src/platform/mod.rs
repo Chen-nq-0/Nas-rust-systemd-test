@@ -10,6 +10,7 @@ mod files;
 mod health;
 mod http;
 mod jobs;
+mod metrics;
 mod routing;
 
 use std::cell::RefCell;
@@ -35,6 +36,7 @@ pub(crate) use jobs::{
     cancel as cancel_job, create_optimize as create_optimize_job, list as list_jobs,
     subscribe as subscribe_jobs, unsubscribe as unsubscribe_jobs,
 };
+pub(crate) use metrics::fetch as fetch_metrics;
 pub(crate) use routing::{current_route, navigate, replace_route};
 
 /// GPUI 的图形初始化在 WASM 启动之后才完成。初始化失败时平台不会运行应用闭包，
@@ -96,6 +98,7 @@ pub(crate) enum RowActionKind {
     CycleNewUserRole,
     CreateUser,
     PruneAudit,
+    RefreshMetrics,
 }
 
 pub(crate) fn events_sender() -> async_channel::Sender<PlatformEvent> {

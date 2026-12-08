@@ -3040,6 +3040,7 @@ dependencies = [
  "getrandom 0.3.4",
  "hex",
  "ipnet",
+ "nas-metrics",
  "nas-protocol",
  "serde",
  "serde_json",
@@ -3058,6 +3059,13 @@ name = "nas-core"
 version = "0.1.0"
 dependencies = [
  "ipnet",
+ "thiserror",
+]
+
+[[package]]
+name = "nas-metrics"
+version = "0.1.0"
+dependencies = [
  "thiserror",
 ]
 

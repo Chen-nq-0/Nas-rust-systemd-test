@@ -528,3 +528,9 @@ WASM 前端：
 -   检查浏览器控制台和网络请求错误。
 
 如果环境缺失导致检查无法运行，必须如实报告，不得声称通过。
+
+## 10. 仪表盘与系统监控（M3）
+
+`GET /api/v1/system/metrics` 复用会话中间件和统一错误响应，匿名请求返回 HTTP 401。`nas-metrics` 只读 `/proc`，以约 250 毫秒内的 `/proc/stat` 累计值差分计算整机 CPU 使用率，逻辑核心按 `cpuN` 行计数。内存已用量等于 `MemTotal - MemAvailable`，交换已用量等于 `SwapTotal - SwapFree`。负载来自 `/proc/loadavg`，主机名、内核发行号与运行时间取自 `/proc/sys/kernel/` 和 `/proc/uptime`。短时间内的并发请求共享同一份采样，缓存有效期 2 秒。没有概览请求时不启动后台采样。
+
+概览进入时加载快照，用户可用指针、键盘或触控刷新。页面显示采样时间，采样失败时保留已读取的快照并显示错误。2026-12-08 用 NAS 隔离 release 和 Windows 无头 Chrome 158 验收，逻辑核心数、内存总量、主机名和内核发行号与 NAS `/proc` 一致，窄屏 390 CSS 像素无横向溢出。原生与 WASM Clippy、工作区测试、release 构建及中文 IME 和同源文件传输回归通过。正式页面将在部署该 release 后显示首批指标，定时采样和 SSE 自动更新在后续任务中接入。 [API 实现](../rust-nas/crates/nas-api/src/metrics.rs) [验收记录](../acceptance/m3-dashboard-20261208/browser/result.json) [桌面截图](../acceptance/m3-dashboard-20261208/browser/dashboard.png) [窄屏截图](../acceptance/m3-dashboard-20261208/browser/dashboard-mobile-details.png)

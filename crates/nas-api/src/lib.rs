@@ -5,12 +5,14 @@ mod audit;
 mod auth;
 mod error;
 mod jobs;
+mod metrics;
 mod system;
 mod users;
 
 use std::{
     net::{IpAddr, SocketAddr},
     path::PathBuf,
+    sync::Arc,
     time::Duration,
 };
 
@@ -27,8 +29,8 @@ use nas_protocol::{
     BootstrapRequest, ChangePasswordRequest, CreateJobRequest, CreateUserRequest, ErrorCode,
     ErrorDetail, ErrorResponse, HEALTH_PATH, HealthResponse, HealthStatus, JobState, JobSummary,
     JobsResponse, LoginRequest, PruneAuditRequest, PruneAuditResponse, RevokedSessionsResponse,
-    SessionInfo, SessionResponse, SessionsResponse, USERS_PATH, UpdateUserRequest, UserRole,
-    UserSummary, UsersResponse,
+    SessionInfo, SessionResponse, SessionsResponse, SystemMetricsResponse, USERS_PATH,
+    UpdateUserRequest, UserRole, UserSummary, UsersResponse,
 };
 use sqlx::SqlitePool;
 use utoipa::{
@@ -54,6 +56,7 @@ struct ApiState {
     events: tokio::sync::broadcast::Sender<JobSummary>,
     privd_socket: Option<PathBuf>,
     trusted_proxies: Vec<ipnet::IpNet>,
+    metrics: Arc<metrics::MetricsSource>,
 }
 
 impl ApiState {
@@ -105,6 +108,7 @@ pub fn router_with_privd(
         events,
         privd_socket,
         trusted_proxies,
+        metrics: Arc::new(metrics::MetricsSource::default()),
     };
     let protected = Router::new()
         .route(
@@ -124,6 +128,7 @@ pub fn router_with_privd(
         .route("/auth/sessions/{id}", delete(auth::revoke_session))
         .route("/auth/password", post(auth::change_password))
         .route("/users/{id}", patch(users::update).delete(users::delete))
+        .route("/system/metrics", get(metrics::current))
         .route("/system/services/{unit}", get(system::service_status))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
@@ -228,6 +233,7 @@ async fn health(State(state): State<ApiState>) -> Result<Json<HealthResponse>, A
         jobs::get,
         jobs::cancel,
         jobs::events,
+        metrics::current,
         system::service_status,
     ),
     components(
@@ -254,6 +260,7 @@ async fn health(State(state): State<ApiState>) -> Result<Json<HealthResponse>, A
             JobsResponse,
             JobSummary,
             JobState,
+            SystemMetricsResponse,
             UserSummary,
             UserRole,
             ErrorResponse,
@@ -294,7 +301,7 @@ mod tests {
     use nas_protocol::{
         AUTH_BOOTSTRAP_PATH, AUTH_LOGIN_PATH, AUTH_LOGOUT_PATH, AUTH_ME_PATH, AUTH_PASSWORD_PATH,
         AUTH_SESSIONS_PATH, AUTH_STATUS_PATH, EVENTS_PATH, JOB_KIND_DATABASE_OPTIMIZE, JOBS_PATH,
-        SessionsResponse,
+        SYSTEM_METRICS_PATH, SessionsResponse, SystemMetricsResponse,
     };
     use serde_json::json;
     use sqlx::sqlite::SqlitePoolOptions;
@@ -1096,6 +1103,50 @@ mod tests {
         assert_eq!(audit.0, 1);
 
         assert_eq!(recover_interrupted_jobs(&database).await?, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn metrics_require_session_and_report_real_proc_values()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (app, _database) = app().await?;
+        assert_eq!(
+            send(&app, Request::get(SYSTEM_METRICS_PATH).body(Body::empty())?)
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let response = send(&app, bootstrap_request("admin", ADMIN_PASSWORD)).await;
+        let admin_cookie = session_cookie(&response);
+
+        let fetch = |cookie: &str| -> Result<Request<Body>, axum::http::Error> {
+            Request::get(SYSTEM_METRICS_PATH)
+                .header(header::COOKIE, cookie)
+                .body(Body::empty())
+        };
+        let response = send(&app, fetch(&admin_cookie)?).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let first: SystemMetricsResponse =
+            serde_json::from_slice(&to_bytes(response.into_body(), 8192).await?)?;
+        assert!(!first.host_name.is_empty());
+        assert!(!first.kernel_version.is_empty());
+        assert!(first.cpu_cores >= 1);
+        assert!(first.memory_total_bytes > 0);
+        assert!(first.memory_used_bytes <= first.memory_total_bytes);
+        assert!(first.swap_used_bytes <= first.swap_total_bytes);
+        assert!(first.load_one >= 0.0 && first.load_five >= 0.0 && first.load_fifteen >= 0.0);
+        assert!(first.collected_at > 0);
+        assert!(
+            first
+                .cpu_usage_percent
+                .is_some_and(|usage| (0.0..=100.0).contains(&usage))
+        );
+
+        let response = send(&app, fetch(&admin_cookie)?).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let second: SystemMetricsResponse =
+            serde_json::from_slice(&to_bytes(response.into_body(), 8192).await?)?;
+        assert_eq!(second, first, "短时间内应返回同一份缓存");
         Ok(())
     }
 

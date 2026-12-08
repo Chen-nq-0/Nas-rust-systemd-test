@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/nas-core",
+    "crates/nas-metrics",
     "crates/nas-protocol",
     "crates/nas-api",
     "crates/nasd",
@@ -18,6 +19,7 @@ publish = false
 [workspace.dependencies]
 nas-api = { path = "crates/nas-api" }
 nas-core = { path = "crates/nas-core" }
+nas-metrics = { path = "crates/nas-metrics" }
 nas-protocol = { path = "crates/nas-protocol" }
 argon2 = { version = "0.5.3", default-features = false, features = ["std", "password-hash"] }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }

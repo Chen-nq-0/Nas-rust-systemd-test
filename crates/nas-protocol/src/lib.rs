@@ -18,6 +18,7 @@ pub const JOBS_PATH: &str = "/api/v1/jobs";
 pub const EVENTS_PATH: &str = "/api/v1/events";
 pub const JOB_KIND_DATABASE_OPTIMIZE: &str = "database.optimize";
 pub const SYSTEM_SERVICES_PATH: &str = "/api/v1/system/services";
+pub const SYSTEM_METRICS_PATH: &str = "/api/v1/system/metrics";
 
 pub const SESSION_COOKIE_NAME: &str = "nas_session";
 
@@ -175,6 +176,28 @@ pub struct PruneAuditRequest {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct PruneAuditResponse {
     pub removed: u64,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SystemMetricsResponse {
+    pub host_name: String,
+    pub kernel_version: String,
+    /// 系统运行时间（秒）。
+    pub uptime_seconds: u64,
+    pub cpu_cores: u32,
+    /// 约 250 毫秒采样窗口内的整机 CPU 使用率，缺少有效增量时为 null。
+    pub cpu_usage_percent: Option<f64>,
+    pub memory_total_bytes: u64,
+    pub memory_available_bytes: u64,
+    pub memory_used_bytes: u64,
+    pub swap_total_bytes: u64,
+    pub swap_used_bytes: u64,
+    pub load_one: f64,
+    pub load_five: f64,
+    pub load_fifteen: f64,
+    /// 采集时间，Unix 秒。
+    pub collected_at: i64,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]

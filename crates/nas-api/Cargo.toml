@@ -13,6 +13,7 @@ ipnet.workspace = true
 sha2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+nas-metrics.workspace = true
 nas-protocol = { workspace = true, features = ["openapi"] }
 sqlx.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time"] }

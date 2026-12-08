@@ -7,7 +7,8 @@ use gpui::{
 use wasm_bindgen::prelude::wasm_bindgen;
 
 use nas_protocol::{
-    AuditEventSummary, AuditOutcome, JobState, JobSummary, SessionInfo, UserRole, UserSummary,
+    AuditEventSummary, AuditOutcome, JobState, JobSummary, SessionInfo, SystemMetricsResponse,
+    UserRole, UserSummary,
 };
 
 use crate::input::{
@@ -110,7 +111,7 @@ impl Route {
     fn description(self, fixture: bool) -> &'static str {
         match self {
             Self::Overview if fixture => OVERVIEW_DESCRIPTION,
-            Self::Overview => "主服务状态与版本。",
+            Self::Overview => "CPU、内存、负载与主机信息。",
             Self::Files if fixture => FILES_DESCRIPTION,
             Self::Files => FILES_PENDING,
             Self::Storage => STORAGE_DESCRIPTION,
@@ -164,6 +165,10 @@ struct Prototype {
     jobs_loading: bool,
     jobs_error: Option<String>,
     jobs_note: Option<String>,
+    metrics: Option<SystemMetricsResponse>,
+    metrics_loading: bool,
+    metrics_request_id: u64,
+    metrics_error: Option<String>,
 }
 
 /// 原型启动时创建的全部文本字段，集中传递以避免超长参数列表。
@@ -284,6 +289,9 @@ impl Prototype {
                     view.jobs_error = Some(error);
                 }
                 view.sync_accessible_page();
+                if matches!(view.auth, AuthState::SignedIn(_)) && view.route == Route::Overview {
+                    view.refresh_metrics(cx);
+                }
                 if matches!(view.auth, AuthState::Setup | AuthState::Login) {
                     window.focus(&view.username_field.read(cx).focus_handle(cx), cx);
                 } else if view.is_fixture() && view.route == Route::Overview {
@@ -337,6 +345,10 @@ impl Prototype {
             jobs_loading: false,
             jobs_error: None,
             jobs_note: None,
+            metrics: None,
+            metrics_loading: false,
+            metrics_request_id: 0,
+            metrics_error: None,
         }
     }
 
@@ -354,6 +366,9 @@ impl Prototype {
             }
             if route == Route::Audit && self.is_admin() {
                 self.refresh_audit(false, cx);
+            }
+            if route == Route::Overview && matches!(self.auth, AuthState::SignedIn(_)) {
+                self.refresh_metrics(cx);
             }
             self.sync_accessible_page();
             cx.notify();
@@ -454,6 +469,45 @@ impl Prototype {
         self.password_field
             .update(cx, |field, cx| field.set_masked(masked, cx));
         cx.notify();
+    }
+
+    fn refresh_metrics(&mut self, cx: &mut Context<Self>) {
+        if self.metrics_loading
+            || self.route != Route::Overview
+            || !matches!(self.auth, AuthState::SignedIn(_))
+        {
+            return;
+        }
+        let request_id = self.metrics_request_id;
+        self.metrics_loading = true;
+        self.metrics_error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = platform::fetch_metrics().await;
+            let _ = this.update(cx, |view, cx| {
+                if request_id != view.metrics_request_id {
+                    return;
+                }
+                view.metrics_loading = false;
+                match result {
+                    Ok(metrics) => {
+                        if view.route == Route::Overview {
+                            platform::announce(&metrics_summary(&metrics));
+                        }
+                        view.metrics = Some(metrics);
+                    }
+                    Err(error) => {
+                        let message = format!("无法刷新系统指标。{error}");
+                        if view.route == Route::Overview {
+                            platform::announce(&message);
+                        }
+                        view.metrics_error = Some(message);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn refresh_jobs(&mut self, cx: &mut Context<Self>) {
@@ -577,6 +631,9 @@ impl Prototype {
                         if let Err(error) = platform::subscribe_jobs(platform::events_sender()) {
                             view.jobs_error = Some(error);
                         }
+                        if view.route == Route::Overview {
+                            view.refresh_metrics(cx);
+                        }
                         view.sync_accessible_page();
                     }
                     Err(error) => {
@@ -603,6 +660,11 @@ impl Prototype {
                 match result {
                     Ok(()) => {
                         view.auth = AuthState::Login;
+                        view.metrics_request_id = view.metrics_request_id.wrapping_add(1);
+                        view.metrics = None;
+                        view.metrics_error = None;
+                        view.metrics_loading = false;
+                        platform::set_row_actions(Vec::new());
                         platform::clear_text_input();
                         platform::unsubscribe_jobs();
                         view.jobs.clear();
@@ -672,6 +734,7 @@ impl Prototype {
             }
             RowActionKind::CreateUser => self.submit_new_user(cx),
             RowActionKind::PruneAudit => self.prune_audit(cx),
+            RowActionKind::RefreshMetrics => self.refresh_metrics(cx),
         }
     }
 
@@ -1264,7 +1327,109 @@ impl Prototype {
         )
     }
 
+    fn render_dashboard(&self, version: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        platform::set_row_actions(vec![(
+            "metrics-refresh".to_owned(),
+            "刷新指标".to_owned(),
+            PlatformEvent::RowAction(RowActionKind::RefreshMetrics),
+        )]);
+
+        let mut cards = div().w_full().flex().flex_wrap().gap_3();
+        if let Some(metrics) = &self.metrics {
+            let cpu_value = metrics
+                .cpu_usage_percent
+                .map_or_else(|| "暂不可用".to_owned(), |usage| format!("{usage:.1}%"));
+            cards = cards
+                .child(metric_card(
+                    "CPU 使用率",
+                    cpu_value,
+                    format!("{} 个逻辑核心", metrics.cpu_cores),
+                ))
+                .child(metric_card(
+                    "内存",
+                    format!(
+                        "{} / {}",
+                        format_bytes(metrics.memory_used_bytes),
+                        format_bytes(metrics.memory_total_bytes)
+                    ),
+                    format!(
+                        "已用 {:.1}%{}",
+                        memory_used_percent(metrics),
+                        swap_detail(metrics)
+                    ),
+                ))
+                .child(metric_card(
+                    "负载",
+                    format!(
+                        "{:.2} / {:.2} / {:.2}",
+                        metrics.load_one, metrics.load_five, metrics.load_fifteen
+                    ),
+                    "1 / 5 / 15 分钟平均值".to_owned(),
+                ))
+                .child(metric_card(
+                    "主机",
+                    metrics.host_name.clone(),
+                    format!(
+                        "{}，已运行 {}",
+                        metrics.kernel_version,
+                        format_uptime(metrics.uptime_seconds)
+                    ),
+                ));
+        }
+
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .children(self.auth_row(cx))
+            .when(self.metrics.is_none() && !self.metrics_loading, |page| {
+                page.child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(shell::MUTED))
+                        .child("尚未读取系统指标。"),
+                )
+            })
+            .when(self.metrics_loading, |page| {
+                page.child(div().text_sm().child("正在读取系统指标…"))
+            })
+            .children(self.metrics_error.iter().map(|error| {
+                div()
+                    .text_sm()
+                    .text_color(rgb(0x8d3b29))
+                    .child(error.clone())
+            }))
+            .when(self.metrics.is_some(), |page| page.child(cards))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        row_button(
+                            "metrics-refresh".to_owned(),
+                            "刷新指标".to_owned(),
+                            RowActionKind::RefreshMetrics,
+                        )
+                        .min_h(px(50.)),
+                    )
+                    .child(div().text_sm().text_color(rgb(shell::MUTED)).child(
+                        match &self.metrics {
+                            Some(metrics) => format!(
+                                "采样于 {} · 主服务 {}",
+                                platform::format_timestamp(metrics.collected_at),
+                                version
+                            ),
+                            None => format!("主服务 {version}"),
+                        },
+                    )),
+            )
+    }
+
     fn render_overview(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        platform::set_row_actions(Vec::new());
         div()
             .w_full()
             .flex()
@@ -2028,38 +2193,13 @@ impl Render for Prototype {
         if !matches!(self.auth, AuthState::SignedIn(_) | AuthState::Fixture) {
             return self.render_auth(cx).into_any_element();
         }
-        if !matches!(
-            self.route,
-            Route::Tasks | Route::Account | Route::Users | Route::Audit
-        ) {
+        if matches!(self.route, Route::Files | Route::Storage) {
             platform::set_row_actions(Vec::new());
         }
         let page = match (self.route, &self.server) {
             (Route::Overview, ServerStatus::Fixture) => self.render_overview(cx).into_any_element(),
-            (Route::Overview, ServerStatus::Ready(health)) => div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .children(self.auth_row(cx))
-                .child(
-                    div()
-                        .max_w(px(520.))
-                        .p(px(20.))
-                        .border_1()
-                        .border_color(rgb(shell::BORDER))
-                        .bg(rgb(shell::PANEL))
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(rgb(shell::MUTED))
-                                .child("主服务版本"),
-                        )
-                        .child(div().text_lg().child(health.version.clone())),
-                )
+            (Route::Overview, ServerStatus::Ready(health)) => self
+                .render_dashboard(&health.version, cx)
                 .into_any_element(),
             (Route::Overview, ServerStatus::Unavailable) => {
                 div().child(CONNECTION_FAILURE).into_any_element()
@@ -2111,6 +2251,90 @@ fn role_label(role: UserRole) -> &'static str {
         UserRole::User => "普通用户",
         UserRole::Readonly => "只读用户",
     }
+}
+
+fn metric_card(title: &str, value: String, detail: String) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .min_w(px(180.))
+        .flex_1()
+        .p(px(16.))
+        .border_1()
+        .border_color(rgb(shell::BORDER))
+        .bg(rgb(shell::PANEL))
+        .child(
+            div()
+                .text_sm()
+                .text_color(rgb(shell::MUTED))
+                .child(title.to_owned()),
+        )
+        .child(div().text_lg().child(value))
+        .child(div().text_sm().text_color(rgb(shell::MUTED)).child(detail))
+}
+
+fn format_bytes(bytes: u64) -> String {
+    const MIB: f64 = 1024.0 * 1024.0;
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let bytes = bytes as f64;
+    if bytes >= GIB {
+        format!("{:.1} GiB", bytes / GIB)
+    } else {
+        format!("{:.0} MiB", bytes / MIB)
+    }
+}
+
+fn format_uptime(seconds: u64) -> String {
+    let days = seconds / 86_400;
+    let hours = seconds % 86_400 / 3_600;
+    let minutes = seconds % 3_600 / 60;
+    if days > 0 {
+        format!("{days} 天 {hours} 小时 {minutes} 分")
+    } else if hours > 0 {
+        format!("{hours} 小时 {minutes} 分")
+    } else {
+        format!("{minutes} 分")
+    }
+}
+
+fn memory_used_percent(metrics: &SystemMetricsResponse) -> f64 {
+    if metrics.memory_total_bytes == 0 {
+        return 0.0;
+    }
+    metrics.memory_used_bytes as f64 * 100.0 / metrics.memory_total_bytes as f64
+}
+
+fn swap_detail(metrics: &SystemMetricsResponse) -> String {
+    if metrics.swap_total_bytes == 0 {
+        return String::new();
+    }
+    format!(
+        "，交换 {} / {}",
+        format_bytes(metrics.swap_used_bytes),
+        format_bytes(metrics.swap_total_bytes)
+    )
+}
+
+fn metrics_summary(metrics: &SystemMetricsResponse) -> String {
+    let cpu = metrics
+        .cpu_usage_percent
+        .map_or_else(|| "暂不可用".to_owned(), |usage| format!("{usage:.1}%"));
+    format!(
+        "系统指标已更新：主机 {}，内核 {}，已运行 {}。CPU {cpu}，{} 个逻辑核心。内存 {} / {}，已用 {:.1}%{}。1 / 5 / 15 分钟负载 {:.2} / {:.2} / {:.2}。采样于 {}。",
+        metrics.host_name,
+        metrics.kernel_version,
+        format_uptime(metrics.uptime_seconds),
+        metrics.cpu_cores,
+        format_bytes(metrics.memory_used_bytes),
+        format_bytes(metrics.memory_total_bytes),
+        memory_used_percent(metrics),
+        swap_detail(metrics),
+        metrics.load_one,
+        metrics.load_five,
+        metrics.load_fifteen,
+        platform::format_timestamp(metrics.collected_at)
+    )
 }
 
 fn next_role(role: UserRole) -> UserRole {
