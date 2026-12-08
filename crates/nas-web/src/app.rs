@@ -8,9 +8,10 @@ use wasm_bindgen::prelude::wasm_bindgen;
 
 use nas_protocol::{
     AclPrincipal, AuditEventSummary, AuditOutcome, DiskInfo, FileEntry, FileKind, JobState,
-    JobSummary, LinuxUserStatus, ListOrder, ListSort, MountCapacity, MountRequest, PreviewKind,
-    PreviewResponse, SambaStatusInfo, SessionInfo, SetShareAclRequest, ShareSpec, SmartHealth,
-    SystemMetricsResponse, TrashEntry, UserRole, UserSummary,
+    JobSummary, LinuxUserStatus, ListOrder, ListSort, MountCapacity, MountRequest,
+    NetworkOverviewResponse, PreviewKind, PreviewResponse, SambaStatusInfo, SessionInfo,
+    SetShareAclRequest, ShareSpec, SmartHealth, SystemMetricsResponse, TrashEntry, UserRole,
+    UserSummary,
 };
 
 use crate::dashboard::{self, MetricHistory};
@@ -20,7 +21,7 @@ use crate::input::{
 };
 use crate::platform::{
     self, AuthProbe, PlatformEvent, RowActionKind, SelectedFile, ServerStatus, files_api,
-    shares_api, storage_api,
+    network_api, shares_api, storage_api,
 };
 use crate::shell;
 
@@ -28,6 +29,8 @@ const OVERVIEW_DESCRIPTION: &str = "中文渲染验证：你好，世界。文�
 const FILES_DESCRIPTION: &str = "选择或拖放一个文件，再上传到同源测试服务。上限 1 MiB。";
 const STORAGE_DESCRIPTION: &str = "存储中心：磁盘、分区、文件系统、UUID、挂载点与 SMART 健康。受控挂载只允许写入 /data/mnt/<名称>。";
 const SHARES_DESCRIPTION: &str = "共享中心：受控生成 Samba 配置；Linux 用户与 SMB 密码独立于 Web 账号。未安装 Samba 时只能查看已保存的配置。";
+const NETWORK_DESCRIPTION: &str =
+    "网络中心：网卡、地址、路由与 DNS 的只读视图；网络配置变更需先预览并确认回滚。";
 const MOUNT_FILESYSTEMS: [&str; 5] = ["xfs", "ext4", "btrfs", "vfat", "exfat"];
 const TASKS_DESCRIPTION: &str =
     "任务由主服务真实执行；列表通过 SSE 实时更新，断线后自动重连并重新同步。";
@@ -75,6 +78,7 @@ enum Route {
     Files,
     Storage,
     Shares,
+    Network,
     Tasks,
     Account,
     Users,
@@ -82,11 +86,12 @@ enum Route {
 }
 
 impl Route {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Overview,
         Self::Files,
         Self::Storage,
         Self::Shares,
+        Self::Network,
         Self::Tasks,
         Self::Account,
         Self::Users,
@@ -109,6 +114,7 @@ impl Route {
             Self::Files => "/files",
             Self::Storage => "/storage",
             Self::Shares => "/shares",
+            Self::Network => "/network",
             Self::Tasks => "/tasks",
             Self::Account => "/account",
             Self::Users => "/users",
@@ -122,6 +128,7 @@ impl Route {
             Self::Files => "nas-files",
             Self::Storage => "nas-storage",
             Self::Shares => "nas-shares",
+            Self::Network => "nas-network",
             Self::Tasks => "nas-tasks",
             Self::Account => "nas-account",
             Self::Users => "nas-users",
@@ -135,6 +142,7 @@ impl Route {
             Self::Files => "文件",
             Self::Storage => "存储",
             Self::Shares => "共享",
+            Self::Network => "网络",
             Self::Tasks => "任务",
             Self::Account => "账户",
             Self::Users => "用户",
@@ -154,6 +162,7 @@ impl Route {
             Self::Files => "浏览、上传与管理共享目录。",
             Self::Storage => STORAGE_DESCRIPTION,
             Self::Shares => SHARES_DESCRIPTION,
+            Self::Network => NETWORK_DESCRIPTION,
             Self::Tasks => TASKS_DESCRIPTION,
             Self::Account => "修改密码并管理已登录的会话。",
             Self::Users => "管理员可以禁用账号、调整角色或删除用户。",
@@ -250,6 +259,9 @@ struct Prototype {
     acl_kind_group: bool,
     acl_principal_field: Entity<TextField>,
     acl_permissions_field: Entity<TextField>,
+    network: Option<NetworkOverviewResponse>,
+    network_loading: bool,
+    network_error: Option<String>,
     groups: Vec<nas_protocol::LinuxGroup>,
     group_field: Entity<TextField>,
     pending_group_delete: Option<String>,
@@ -541,6 +553,9 @@ impl Prototype {
                     cx,
                 )
             }),
+            network: None,
+            network_loading: false,
+            network_error: None,
             groups: Vec::new(),
             group_field: cx.new(|cx| {
                 TextField::with_options(
@@ -627,6 +642,9 @@ impl Prototype {
             }
             if route == Route::Shares && matches!(self.auth, AuthState::SignedIn(_)) {
                 self.refresh_shares(cx);
+            }
+            if route == Route::Network && matches!(self.auth, AuthState::SignedIn(_)) {
+                self.refresh_network(cx);
             }
             self.sync_accessible_page();
             cx.notify();
@@ -1101,6 +1119,7 @@ impl Prototype {
                 self.pending_group_delete = None;
                 cx.notify();
             }
+            RowActionKind::NetworkReload => self.refresh_network(cx),
             RowActionKind::LinuxUserCreate => self.linux_user_create(cx),
             RowActionKind::LinuxUserToggleLock { name, locked } => {
                 self.linux_user_toggle_lock(name, locked, cx)
@@ -2622,6 +2641,7 @@ impl Render for Prototype {
             (Route::Files, _) => self.render_files_live(cx).into_any_element(),
             (Route::Storage, _) => self.render_storage_live(cx).into_any_element(),
             (Route::Shares, _) => self.render_shares_live(cx).into_any_element(),
+            (Route::Network, _) => self.render_network_live(cx).into_any_element(),
             (Route::Tasks, ServerStatus::Fixture) => div()
                 .child("任务功能需要连接真实主服务。")
                 .into_any_element(),
@@ -5111,6 +5131,216 @@ impl Prototype {
             .child(div().text_size(px(14.)).child("Linux 用户与 SMB 密码"))
             .child(user_rows)
             .child(user_form)
+    }
+
+    fn refresh_network(&mut self, cx: &mut Context<Self>) {
+        if self.network_loading || !matches!(self.auth, AuthState::SignedIn(_)) {
+            return;
+        }
+        self.network_loading = true;
+        self.network_error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = network_api::overview().await;
+            let _ = this.update(cx, |view, cx| {
+                view.network_loading = false;
+                match result {
+                    Ok(overview) => view.network = Some(overview),
+                    Err(error) => {
+                        let message = format!("无法读取网络信息。{error}");
+                        platform::announce(&message);
+                        view.network_error = Some(message);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn render_network_live(&self, _cx: &mut Context<Self>) -> impl IntoElement {
+        platform::set_row_actions(vec![(
+            "network-reload".to_owned(),
+            "刷新网络".to_owned(),
+            PlatformEvent::RowAction(RowActionKind::NetworkReload),
+        )]);
+
+        let mut interfaces = div().w_full().flex().flex_col().gap_2();
+        if let Some(overview) = &self.network {
+            if overview.interfaces.is_empty() {
+                interfaces = interfaces.child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(shell::MUTED))
+                        .child("未读取到网卡。"),
+                );
+            }
+            for interface in &overview.interfaces {
+                let addresses: Vec<String> = overview
+                    .addresses
+                    .iter()
+                    .filter(|address| address.interface == interface.name)
+                    .map(|address| format!("{}/{}", address.address, address.prefix_len))
+                    .collect();
+                let mut card = div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p(px(12.))
+                    .border_1()
+                    .border_color(rgb(shell::BORDER))
+                    .bg(rgb(shell::PANEL))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(div().text_size(px(14.)).child(interface.name.clone()))
+                            .child(
+                                div().text_sm().text_color(rgb(shell::MUTED)).child(
+                                    interface
+                                        .operstate
+                                        .clone()
+                                        .unwrap_or_else(|| "未知状态".to_owned()),
+                                ),
+                            )
+                            .when(interface.carrier == Some(false), |row| {
+                                row.child(div().text_sm().text_color(rgb(0x8d3b29)).child("无载波"))
+                            }),
+                    )
+                    .child(div().text_sm().text_color(rgb(shell::MUTED)).child(format!(
+                            "MAC {} · MTU {} · 速率 {} · 双工 {}",
+                            interface.mac.clone().unwrap_or_else(|| "未知".to_owned()),
+                            interface
+                                .mtu
+                                .map(|value| value.to_string())
+                                .unwrap_or_else(|| "未知".to_owned()),
+                            interface
+                                .speed_mbps
+                                .map(|value| format!("{value} Mbps"))
+                                .unwrap_or_else(|| "未知".to_owned()),
+                            interface
+                                .duplex
+                                .clone()
+                                .unwrap_or_else(|| "未知".to_owned())
+                        )));
+                if !addresses.is_empty() {
+                    card = card.child(
+                        div()
+                            .text_sm()
+                            .child(format!("地址 {}", addresses.join(", "))),
+                    );
+                }
+                interfaces = interfaces.child(card);
+            }
+        }
+
+        let mut routes = div().w_full().flex().flex_col().gap_1();
+        if let Some(overview) = &self.network {
+            if overview.routes.is_empty() {
+                routes = routes.child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(shell::MUTED))
+                        .child("未读取到路由。"),
+                );
+            }
+            for route in &overview.routes {
+                routes = routes.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .p(px(8.))
+                        .border_b_1()
+                        .border_color(rgb(shell::BORDER))
+                        .child(
+                            div()
+                                .min_w(px(180.))
+                                .flex_1()
+                                .text_size(px(12.))
+                                .child(format!("{} {}", route.family, route.destination)),
+                        )
+                        .when(route.default, |row| {
+                            row.child(div().text_sm().text_color(rgb(0x216047)).child("默认"))
+                        })
+                        .child(div().text_sm().text_color(rgb(shell::MUTED)).child(format!(
+                                "网关 {} · 设备 {} · 表 {} · metric {}",
+                                route.gateway.clone().unwrap_or_else(|| "-".to_owned()),
+                                route.device.clone().unwrap_or_else(|| "-".to_owned()),
+                                route.table.clone().unwrap_or_else(|| "-".to_owned()),
+                                route
+                                    .metric
+                                    .map(|value| value.to_string())
+                                    .unwrap_or_else(|| "-".to_owned())
+                            ))),
+                );
+            }
+        }
+
+        let dns = self.network.as_ref().map(|overview| {
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .child(format!("DNS（{}）", overview.dns.source)),
+                )
+                .child(div().text_sm().child(format!(
+                    "服务器 {}",
+                    if overview.dns.nameservers.is_empty() {
+                        "未配置".to_owned()
+                    } else {
+                        overview.dns.nameservers.join(", ")
+                    }
+                )))
+                .child(div().text_sm().text_color(rgb(shell::MUTED)).child(format!(
+                    "搜索域 {}",
+                    if overview.dns.search.is_empty() {
+                        "未配置".to_owned()
+                    } else {
+                        overview.dns.search.join(", ")
+                    }
+                )))
+        });
+
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(0x5b6675))
+                    .child(NETWORK_DESCRIPTION),
+            )
+            .child(div().flex().flex_wrap().gap_2().child(row_button(
+                "network-reload".to_owned(),
+                "刷新".to_owned(),
+                RowActionKind::NetworkReload,
+            )))
+            .children(self.network_error.iter().map(|error| {
+                div()
+                    .text_sm()
+                    .text_color(rgb(0x8d3b29))
+                    .child(error.clone())
+            }))
+            .when(self.network_loading, |page| {
+                page.child(div().text_sm().child("正在读取网络信息…"))
+            })
+            .child(div().text_size(px(14.)).child("网卡"))
+            .child(interfaces)
+            .children(dns)
+            .child(div().text_size(px(14.)).child("路由"))
+            .child(routes)
     }
 
     fn files_selected_entry(&self) -> Option<&FileEntry> {

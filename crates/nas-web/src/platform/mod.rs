@@ -12,6 +12,7 @@ mod health;
 mod http;
 mod jobs;
 mod metrics;
+pub(crate) mod network_api;
 mod routing;
 pub(crate) mod shares_api;
 pub(crate) mod storage_api;
@@ -164,6 +165,7 @@ pub(crate) enum RowActionKind {
     GroupAskDelete(String),
     GroupConfirmDelete,
     GroupCancelDelete,
+    NetworkReload,
 }
 
 pub(crate) fn events_sender() -> async_channel::Sender<PlatformEvent> {

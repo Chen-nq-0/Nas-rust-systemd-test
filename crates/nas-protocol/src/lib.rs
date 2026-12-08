@@ -22,6 +22,7 @@ pub const STORAGE_DISKS_PATH: &str = "/api/v1/storage/disks";
 pub const STORAGE_MOUNTS_PATH: &str = "/api/v1/storage/mounts";
 pub const LINUX_USERS_PATH: &str = "/api/v1/linux-users";
 pub const SHARES_PATH: &str = "/api/v1/shares";
+pub const NETWORK_OVERVIEW_PATH: &str = "/api/v1/network/overview";
 pub const LINUX_GROUPS_PATH: &str = "/api/v1/linux-groups";
 pub const SHARE_CONFIRM_HEADER: &str = "x-nas-confirm";
 pub const FILES_PATH: &str = "/api/v1/files";
@@ -556,6 +557,59 @@ pub struct SetShareAclRequest {
     pub name: String,
     /// 权限为 `rwx` 形式。空值表示移除该条目。
     pub permissions: Option<String>,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct NetworkAddress {
+    /// `inet` 或 `inet6`。
+    pub family: String,
+    pub address: String,
+    pub prefix_len: u8,
+    pub interface: String,
+    pub scope: Option<String>,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct NetworkInterface {
+    pub name: String,
+    pub mac: Option<String>,
+    pub mtu: Option<u64>,
+    pub operstate: Option<String>,
+    pub carrier: Option<bool>,
+    pub speed_mbps: Option<u64>,
+    pub duplex: Option<String>,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct NetworkRoute {
+    pub family: String,
+    pub destination: String,
+    pub gateway: Option<String>,
+    pub device: Option<String>,
+    pub table: Option<String>,
+    pub metric: Option<u32>,
+    pub default: bool,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct DnsConfig {
+    pub nameservers: Vec<String>,
+    pub search: Vec<String>,
+    pub source: String,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct NetworkOverviewResponse {
+    pub interfaces: Vec<NetworkInterface>,
+    pub addresses: Vec<NetworkAddress>,
+    pub routes: Vec<NetworkRoute>,
+    pub dns: DnsConfig,
+    pub collected_at: i64,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]

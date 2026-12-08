@@ -7,6 +7,7 @@ mod error;
 mod files;
 mod jobs;
 mod metrics;
+mod network;
 mod shares;
 mod storage;
 mod system;
@@ -239,6 +240,7 @@ pub fn router_with_options(
             "/storage/mounts",
             post(storage::mount).delete(storage::unmount),
         )
+        .route("/network/overview", get(network::overview))
         .route("/shares", get(shares::list).post(shares::create))
         .route(
             "/shares/{name}",
@@ -395,6 +397,7 @@ async fn health(State(state): State<ApiState>) -> Result<Json<HealthResponse>, A
         storage::smart,
         storage::mount,
         storage::unmount,
+        network::overview,
         shares::list,
         shares::create,
         shares::update,
@@ -445,6 +448,11 @@ async fn health(State(state): State<ApiState>) -> Result<Json<HealthResponse>, A
             nas_protocol::MountRequest,
             nas_protocol::MountResponse,
             nas_protocol::ShareSpec,
+            nas_protocol::NetworkOverviewResponse,
+            nas_protocol::NetworkInterface,
+            nas_protocol::NetworkAddress,
+            nas_protocol::NetworkRoute,
+            nas_protocol::DnsConfig,
             nas_protocol::SharesResponse,
             nas_protocol::LinuxUserStatus,
             nas_protocol::LinuxUsersResponse,
@@ -2099,6 +2107,34 @@ mod tests {
             .body(Body::empty())?;
         assert_eq!(send(&app, request).await.status(), StatusCode::CONFLICT);
         server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn network_overview_requires_session_and_returns_host_data()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (app, _database) = app().await?;
+        assert_eq!(
+            send(
+                &app,
+                Request::get(nas_protocol::NETWORK_OVERVIEW_PATH).body(Body::empty())?
+            )
+            .await
+            .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let response = send(&app, bootstrap_request("admin", ADMIN_PASSWORD)).await;
+        let cookie = session_cookie(&response);
+        let request = Request::get(nas_protocol::NETWORK_OVERVIEW_PATH)
+            .header(header::COOKIE, &cookie)
+            .body(Body::empty())?;
+        let response = send(&app, request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let overview: nas_protocol::NetworkOverviewResponse =
+            serde_json::from_slice(&to_bytes(response.into_body(), 262_144).await?)?;
+        assert!(!overview.interfaces.is_empty(), "应至少有一个网卡");
+        assert!(!overview.routes.is_empty(), "应至少有一条路由");
+        assert!(!overview.dns.source.is_empty(), "应标明 DNS 来源");
         Ok(())
     }
 

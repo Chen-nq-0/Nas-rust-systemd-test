@@ -3,6 +3,7 @@ members = [
     "crates/nas-core",
     "crates/nas-files",
     "crates/nas-metrics",
+    "crates/nas-network",
     "crates/nas-protocol",
     "crates/nas-shares",
     "crates/nas-storage",
@@ -25,6 +26,7 @@ nas-api = { path = "crates/nas-api" }
 nas-core = { path = "crates/nas-core" }
 nas-files = { path = "crates/nas-files" }
 nas-metrics = { path = "crates/nas-metrics" }
+nas-network = { path = "crates/nas-network" }
 nas-protocol = { path = "crates/nas-protocol" }
 nas-shares = { path = "crates/nas-shares" }
 nas-storage = { path = "crates/nas-storage" }

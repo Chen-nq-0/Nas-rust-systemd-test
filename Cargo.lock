@@ -3043,6 +3043,7 @@ dependencies = [
  "ipnet",
  "nas-files",
  "nas-metrics",
+ "nas-network",
  "nas-protocol",
  "nas-shares",
  "nas-storage",
@@ -3088,6 +3089,16 @@ dependencies = [
  "rustix",
  "thiserror",
  "tracing",
+]
+
+[[package]]
+name = "nas-network"
+version = "0.1.0"
+dependencies = [
+ "nas-protocol",
+ "serde_json",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]

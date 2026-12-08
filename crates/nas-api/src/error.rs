@@ -14,6 +14,7 @@ pub(crate) enum ApiError {
     DatabaseUnavailable,
     PrivdUnavailable,
     SambaUnavailable,
+    NetworkUnavailable,
     ShareApplyPending,
     FilesUnavailable,
     FilesIo,
@@ -78,6 +79,11 @@ impl IntoResponse for ApiError {
                 StatusCode::SERVICE_UNAVAILABLE,
                 ErrorCode::ServiceUnavailable,
                 "特权助手不可用".to_owned(),
+            ),
+            Self::NetworkUnavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                ErrorCode::ServiceUnavailable,
+                "无法读取网络信息，请稍后重试".to_owned(),
             ),
             Self::SambaUnavailable => (
                 StatusCode::SERVICE_UNAVAILABLE,
