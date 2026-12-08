@@ -607,7 +607,7 @@ impl Element for TextFieldElement {
         };
 
         let (display_text, text_color) = if content.is_empty() {
-            (field.placeholder.clone(), rgb(0x596579).into())
+            (field.placeholder.clone(), rgb(crate::shell::muted()).into())
         } else if masked {
             (
                 MASK_CHAR.repeat(content.chars().count()).into(),
@@ -675,7 +675,7 @@ impl Element for TextFieldElement {
                         point(text_left + cursor_position, bounds.top()),
                         size(px(2.), bounds.bottom() - bounds.top()),
                     ),
-                    rgb(0x2f6fed),
+                    rgb(crate::shell::accent()),
                 )),
             )
         } else {
@@ -691,7 +691,7 @@ impl Element for TextFieldElement {
                             bounds.bottom(),
                         ),
                     ),
-                    rgba(0x2f6fed33),
+                    rgba(0x0000002e),
                 )),
                 None,
             )
