@@ -75,6 +75,16 @@ enum NoticeLevel {
     Error,
 }
 
+/// 居中危险确认弹窗的内容：标题、说明、确认按钮文案与要执行的动作。
+#[derive(Clone)]
+struct DangerConfirm {
+    id: String,
+    title: String,
+    detail: String,
+    confirm_label: String,
+    action: RowActionKind,
+}
+
 #[derive(Clone)]
 struct Notice {
     at: i64,
@@ -269,6 +279,8 @@ struct Prototype {
     users_error: Option<String>,
     users_note: Option<String>,
     pending_delete: Option<String>,
+    /// 居中弹窗：危险动作确认（当前用于删除用户）。
+    danger_confirm: Option<DangerConfirm>,
     audit_events: Vec<AuditEventSummary>,
     audit_loading: bool,
     audit_error: Option<String>,
@@ -294,6 +306,8 @@ struct Prototype {
     files_error: Option<String>,
     files_note: Option<String>,
     files_selected: Option<String>,
+    /// 正在播删除动画的路径：先淡出收高，动画结束后再刷新列表。
+    files_removing: Option<String>,
     files_preview: Option<PreviewResponse>,
     files_trash: Vec<TrashEntry>,
     files_trash_open: bool,
@@ -601,6 +615,7 @@ impl Prototype {
             users_error: None,
             users_note: None,
             pending_delete: None,
+            danger_confirm: None,
             audit_events: Vec::new(),
             audit_loading: false,
             audit_error: None,
@@ -626,6 +641,7 @@ impl Prototype {
             files_error: None,
             files_note: None,
             files_selected: None,
+            files_removing: None,
             files_preview: None,
             files_trash: Vec::new(),
             files_trash_open: false,
@@ -920,6 +936,67 @@ impl Prototype {
         }
     }
 
+    /// 居中危险确认弹窗：遮罩淡入 + 面板轻微放大，Esc/取消/点遮罩关闭。
+    ///
+    /// GPUI 没有元素级 `transform`，放大用宽度 96%→100% 近似；
+    /// 遮罩与面板的点击区都落在真实 DOM 覆盖层上，不依赖 Canvas 命中。
+    fn render_danger_confirm(&self, confirm: &DangerConfirm) -> impl IntoElement {
+        let cancel = RowActionKind::CloseDangerConfirm;
+        let body = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p(px(20.))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(rgb(shell::border()))
+            .bg(rgb(shell::panel()))
+            .shadow(shell::card_shadow())
+            .child(
+                div()
+                    .text_size(px(17.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(confirm.title.clone()),
+            )
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(rgb(shell::muted()))
+                    .child(confirm.detail.clone()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_end()
+                    .gap_2()
+                    .child(row_button(
+                        format!("{}-cancel", confirm.id),
+                        "取消".to_owned(),
+                        cancel,
+                    ))
+                    .child(danger_button(
+                        format!("{}-confirm", confirm.id),
+                        confirm.confirm_label.clone(),
+                        confirm.action.clone(),
+                    )),
+            );
+        let panel = motion::modal_in("nas-danger-modal", 380., body);
+        let scrim = motion::scrim_in(
+            "nas-danger-scrim",
+            div()
+                .absolute()
+                .inset_0()
+                .bg(rgba(0x00000066))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(panel),
+        );
+        div().absolute().inset_0().child(scrim).into_any_element()
+    }
+
     fn render_toast(&self, notice: &Notice) -> impl IntoElement {
         let (label, color) = match notice.level {
             NoticeLevel::Info => ("信息", shell::accent()),
@@ -944,7 +1021,23 @@ impl Prototype {
                         .items_center()
                         .gap_2()
                         .when(notice.level == NoticeLevel::Success, |row| {
-                            row.child(motion::success_check(18., shell::success()))
+                            row.child(
+                                div()
+                                    .relative()
+                                    .w(px(28.))
+                                    .h(px(28.))
+                                    .flex_none()
+                                    .child(motion::success_halo(28., shell::success()))
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .inset_0()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(motion::success_check(16., shell::success())),
+                                    ),
+                            )
                         })
                         .child(div().text_size(px(12.)).text_color(rgb(color)).child(label))
                         .child(div().text_size(px(13.)).child(notice.message.clone())),
@@ -1419,9 +1512,13 @@ impl Prototype {
                 self.toggle_user_disabled(id, disabled, cx)
             }
             RowActionKind::CycleRole { id, role } => self.update_user_role(id, role, cx),
-            RowActionKind::AskDeleteUser(id) => self.request_delete_user(id, cx),
+            RowActionKind::AskDeleteUser(id) => self.open_delete_user_confirm(id, cx),
             RowActionKind::ConfirmDeleteUser(id) => self.delete_user(id, cx),
             RowActionKind::CancelDeleteUser => self.cancel_delete_user(cx),
+            RowActionKind::CloseDangerConfirm => {
+                self.danger_confirm = None;
+                cx.notify();
+            }
             RowActionKind::CycleNewUserRole => {
                 self.new_user_role = next_role(self.new_user_role);
                 cx.notify();
@@ -1865,7 +1962,23 @@ impl Prototype {
         .detach();
     }
 
-    fn request_delete_user(&mut self, id: String, cx: &mut Context<Self>) {
+    /// 打开删除用户的居中确认弹窗；确认后才真正发起请求。
+    fn open_delete_user_confirm(&mut self, id: String, cx: &mut Context<Self>) {
+        let username = self
+            .users
+            .iter()
+            .find(|user| user.id == id)
+            .map(|user| user.username.clone())
+            .unwrap_or_else(|| id.clone());
+        self.danger_confirm = Some(DangerConfirm {
+            id: format!("delete-user-{id}"),
+            title: "删除用户".to_owned(),
+            detail: format!(
+                "将删除用户 {username}，并立即撤销其全部会话。此操作不可撤销；最后一名管理员受保护。"
+            ),
+            confirm_label: "删除用户".to_owned(),
+            action: RowActionKind::ConfirmDeleteUser(id.clone()),
+        });
         self.pending_delete = Some(id);
         cx.notify();
     }
@@ -1883,6 +1996,7 @@ impl Prototype {
         self.users_error = None;
         self.users_note = None;
         self.pending_delete = None;
+        self.danger_confirm = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = platform::delete_user(&id).await;
@@ -1890,7 +2004,7 @@ impl Prototype {
                 view.users_loading = false;
                 match result {
                     Ok(()) => {
-                        view.users_note = Some("用户已删除。".to_owned());
+                        view.notify(NoticeLevel::Success, "用户已删除。".to_owned(), cx);
                         view.refresh_users(cx);
                     }
                     Err(error) => view.users_error = Some(error),
@@ -3505,7 +3619,12 @@ impl Render for Prototype {
             .w_full()
             .relative()
             .child(motion::page_in(page))
-            .children(self.toast.as_ref().map(|toast| self.render_toast(toast)));
+            .children(self.toast.as_ref().map(|toast| self.render_toast(toast)))
+            .children(
+                self.danger_confirm
+                    .as_ref()
+                    .map(|confirm| self.render_danger_confirm(confirm)),
+            );
         shell::layout(window, self.route.title(), &self.server, navigation, page).into_any_element()
     }
 }
@@ -3952,69 +4071,71 @@ impl Prototype {
             } else {
                 platform::format_timestamp(entry.modified)
             };
-            rows = rows.child(motion::card_in(
-                format!("file-{}", entry.path),
-                index,
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .p(px(10.))
-                    .rounded(px(10.))
-                    .bg(rgb(if selected {
-                        shell::accent_soft()
+            let removing = self.files_removing.as_deref() == Some(entry.path.as_str());
+            let row_element = div()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .p(px(10.))
+                .rounded(px(10.))
+                .bg(rgb(if selected {
+                    shell::accent_soft()
+                } else {
+                    shell::panel()
+                }))
+                .border_b_1()
+                .border_color(rgb(shell::border()))
+                .child(
+                    div()
+                        .min_w(px(160.))
+                        .flex_1()
+                        .text_size(px(13.))
+                        .child(format!("{kind} · {}", entry.name)),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(shell::muted()))
+                        .child(detail),
+                )
+                .child(row_button(
+                    format!("files-{index}-open"),
+                    if entry.kind == FileKind::Directory {
+                        "打开"
                     } else {
-                        shell::panel()
-                    }))
-                    .border_b_1()
-                    .border_color(rgb(shell::border()))
-                    .child(
-                        div()
-                            .min_w(px(160.))
-                            .flex_1()
-                            .text_size(px(13.))
-                            .child(format!("{kind} · {}", entry.name)),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(shell::muted()))
-                            .child(detail),
-                    )
-                    .child(row_button(
-                        format!("files-{index}-open"),
-                        if entry.kind == FileKind::Directory {
-                            "打开"
-                        } else {
-                            "预览"
-                        }
-                        .to_owned(),
-                        if entry.kind == FileKind::Directory {
-                            RowActionKind::FilesOpen(entry.path.clone())
-                        } else {
-                            RowActionKind::FilesPreview(entry.path.clone())
-                        },
+                        "预览"
+                    }
+                    .to_owned(),
+                    if entry.kind == FileKind::Directory {
+                        RowActionKind::FilesOpen(entry.path.clone())
+                    } else {
+                        RowActionKind::FilesPreview(entry.path.clone())
+                    },
+                ))
+                .child(row_button(
+                    format!("files-{index}-select"),
+                    "选择".to_owned(),
+                    RowActionKind::FilesSelect(entry.path.clone()),
+                ))
+                .when(entry.kind == FileKind::File, |row| {
+                    row.child(row_button(
+                        format!("files-{index}-download"),
+                        "下载".to_owned(),
+                        RowActionKind::FilesDownload(entry.path.clone()),
                     ))
-                    .child(row_button(
-                        format!("files-{index}-select"),
-                        "选择".to_owned(),
-                        RowActionKind::FilesSelect(entry.path.clone()),
-                    ))
-                    .when(entry.kind == FileKind::File, |row| {
-                        row.child(row_button(
-                            format!("files-{index}-download"),
-                            "下载".to_owned(),
-                            RowActionKind::FilesDownload(entry.path.clone()),
-                        ))
-                    })
-                    .child(row_button(
-                        format!("files-{index}-delete"),
-                        "删除".to_owned(),
-                        RowActionKind::FilesDelete(entry.path.clone()),
-                    )),
-            ));
+                })
+                .child(row_button(
+                    format!("files-{index}-delete"),
+                    "删除".to_owned(),
+                    RowActionKind::FilesDelete(entry.path.clone()),
+                ));
+            rows = rows.child(if removing {
+                motion::row_remove_out(format!("file-remove-{}", entry.path), row_element)
+            } else {
+                motion::row_scan_in(format!("file-{}", entry.path), index, row_element)
+            });
         }
 
         let mut selected_panel = div().w_full().flex().flex_col().gap_2();
@@ -5616,8 +5737,11 @@ impl Prototype {
                         RowActionKind::SharesAskDelete(share.name.clone()),
                     ));
             }
-            share_rows =
-                share_rows.child(motion::card_in(format!("share-{}", share.name), index, row));
+            share_rows = share_rows.child(motion::row_scan_in(
+                format!("share-{}", share.name),
+                index,
+                row,
+            ));
         }
 
         let mut user_rows = div().w_full().flex().flex_col().gap_2();
@@ -7171,19 +7295,33 @@ impl Prototype {
     }
 
     fn files_delete(&mut self, path: String, cx: &mut Context<Self>) {
+        // 先播删除动画（淡出 + 收高），动画结束后再刷新列表，
+        // 避免行「瞬间消失」造成视觉跳变。
+        self.files_removing = Some(path.clone());
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let result = files_api::remove(&path).await;
-            let _ = this.update(cx, |view, cx| match result {
-                Ok(entry) => {
-                    view.files_selected = None;
-                    view.files_preview = None;
-                    view.files_note(format!("已移入回收站：{}", entry.original_path), cx);
-                    let page = view.files_page;
-                    view.refresh_files(page, cx);
-                }
-                Err(error) => {
-                    view.files_error = Some(format!("删除失败。{error}"));
-                    cx.notify();
+            cx.background_executor()
+                .timer(Duration::from_millis(motion::ROW_REMOVE_MS))
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.files_removing = None;
+                match result {
+                    Ok(entry) => {
+                        view.files_selected = None;
+                        view.files_preview = None;
+                        view.notify(
+                            NoticeLevel::Success,
+                            format!("已移入回收站：{}", entry.original_path),
+                            cx,
+                        );
+                        let page = view.files_page;
+                        view.refresh_files(page, cx);
+                    }
+                    Err(error) => {
+                        view.files_error = Some(format!("删除失败。{error}"));
+                        cx.notify();
+                    }
                 }
             });
         })

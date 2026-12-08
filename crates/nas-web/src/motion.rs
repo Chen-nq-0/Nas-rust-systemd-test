@@ -18,6 +18,13 @@ const PAGE_MS: u64 = 420;
 const CARD_MS: u64 = 320;
 const STAGGER_MS: u64 = 45;
 const NUMBER_MS: u64 = 520;
+const ROW_SCAN_MS: u64 = 320;
+pub(crate) const ROW_REMOVE_MS: u64 = 260;
+const ROW_HEIGHT: f32 = 52.;
+const MODAL_MS: u64 = 280;
+const HALO_MS: u64 = 900;
+const LINE_MS: u64 = 640;
+const LINE_HEIGHT: f32 = 56.;
 
 /// cubic-bezier(0.22, 1, 0.36, 1) 的近似：快出慢收。
 pub(crate) fn ease_out(t: f32) -> f32 {
@@ -357,15 +364,255 @@ pub(crate) fn toast_in(toast: Div) -> AnyElement {
         .into_any_element()
 }
 
-/// 图表柱状生长：首次渲染从底部长出。
-pub(crate) fn grow_bar(index: usize, target_height: f32, bar: Div) -> AnyElement {
+// ---------------------------------------------------------------------------
+// 以下为第二批动效：列表行进出、居中弹窗、成功光晕、折线生长。
+// 全部走 `with_animation` 元素级调度，`reduced_motion()` 时直接落终态。
+// ---------------------------------------------------------------------------
+
+/// 列表行入场：淡入上浮 + 一条高光从左扫到右。
+///
+/// GPUI 没有元素级 `transform`，扫光用「绝对定位窄条 + `ml` 位移」实现，
+/// 只影响自身，不改变行布局；入场与扫光共用同一个 `delta`，避免多层嵌套动画。
+pub(crate) fn row_scan_in(id: impl Into<ElementId>, index: usize, row: Div) -> AnyElement {
     if theme::reduced_motion() {
-        return bar.h(px(target_height)).into_any_element();
+        return row.into_any_element();
     }
-    bar.with_animation(
-        ("nas-chart-bar", index),
-        Animation::new(Duration::from_millis(520)),
-        move |bar, delta| bar.h(px(target_height * ease_out(delta) + 1.0)),
+    let delay = (index.min(MAX_STAGGER) as u64) * 30;
+    let total = ROW_SCAN_MS + delay;
+    let enter = CARD_MS as f32;
+    row.relative()
+        .overflow_hidden()
+        .with_animation(
+            id,
+            Animation::new(Duration::from_millis(total)),
+            move |row, delta| {
+                let elapsed = delta * total as f32;
+                let enter_local = (elapsed / enter).clamp(0.0, 1.0);
+                let enter_progress = ease_out(enter_local);
+                let sheen_local = ((elapsed - delay as f32) / ROW_SCAN_MS as f32).clamp(0.0, 1.0);
+                // 扫过时先亮起再淡出，避免结束时突然消失。
+                let alpha = (1.0 - sheen_local).min(sheen_local * 6.0).max(0.0);
+                row.opacity(enter_progress)
+                    .mt(px((1.0 - enter_progress) * 10.0))
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(0.))
+                            .bottom(px(0.))
+                            .w(px(96.))
+                            .bg(rgba(0xffffff55))
+                            .ml(px(-96.0 + ease_out(sheen_local) * 720.0))
+                            .opacity(alpha),
+                    )
+            },
+        )
+        .into_any_element()
+}
+
+/// 列表行删除：淡出并收高到 0，然后由调用方在动画结束后移除数据。
+///
+/// 收高靠 `max_h` 从 `ROW_HEIGHT` 收到 0（GPUI 无 transform，只能改布局高度）。
+pub(crate) fn row_remove_out(id: impl Into<ElementId>, row: Div) -> AnyElement {
+    if theme::reduced_motion() {
+        return row.max_h(px(0.)).opacity(0.0).into_any_element();
+    }
+    row.overflow_hidden()
+        .with_animation(
+            id,
+            Animation::new(Duration::from_millis(ROW_REMOVE_MS)),
+            move |row, delta| {
+                let progress = ease_standard(delta);
+                row.opacity(1.0 - progress)
+                    .max_h(px(ROW_HEIGHT * (1.0 - progress)))
+            },
+        )
+        .into_any_element()
+}
+
+/// 居中弹窗：遮罩淡入 + 面板由 0.96 放大到 1。
+///
+/// 没有元素级 `transform`，缩放用「内边距/尺寸补偿」近似：
+/// 面板宽度从 96% 过渡到目标宽度，同时字号与内边距不动，
+/// 视觉上等价于轻微放大，且不改变点击命中区域。
+pub(crate) fn modal_in(id: impl Into<ElementId>, width: f32, panel: Div) -> AnyElement {
+    if theme::reduced_motion() {
+        return panel.w(px(width)).into_any_element();
+    }
+    panel
+        .w(px(width * 0.96))
+        .with_animation(
+            id,
+            Animation::new(Duration::from_millis(MODAL_MS)),
+            move |panel, delta| {
+                let progress = ease_out(delta);
+                panel
+                    .w(px(width * (0.96 + 0.04 * progress)))
+                    .opacity(progress)
+            },
+        )
+        .into_any_element()
+}
+
+/// 弹窗遮罩：从透明淡到目标不透明度。
+pub(crate) fn scrim_in(id: impl Into<ElementId>, scrim: Div) -> AnyElement {
+    if theme::reduced_motion() {
+        return scrim.into_any_element();
+    }
+    scrim
+        .with_animation(
+            id,
+            Animation::new(Duration::from_millis(MODAL_MS)),
+            |scrim, delta| scrim.opacity(ease_standard(delta)),
+        )
+        .into_any_element()
+}
+
+/// 成功打勾的光晕：打勾路径画完后，一圈圆环从中心向外扩散并淡出。
+///
+/// 圆环必须画在容器内（超出元素边界的绘制会被祖先遮罩裁掉），
+/// 所以调用方给的 `size` 是「光晕容器」尺寸，打勾本身由调用方居中放入。
+/// GPUI 没有元素级 transform，扩散靠半径增长实现。
+///
+/// 实现要点：动画作用在 `canvas` 外层，每帧用当前进度重建一个 canvas，
+/// 把半径写进 prepaint 闭包（不能只更新外层元素，否则路径不会重算）。
+pub(crate) fn success_halo(size: f32, color: u32) -> AnyElement {
+    let base = div().w(px(size)).h(px(size)).flex_none();
+    if theme::reduced_motion() {
+        return base.into_any_element();
+    }
+    let render = move |progress: f32| {
+        canvas(
+            move |bounds, _, _| halo_ring(bounds, progress),
+            move |_, path, window: &mut Window, _| {
+                if let Some(path) = path {
+                    window.paint_path(path, rgb(color));
+                }
+            },
+        )
+        .absolute()
+        .inset_0()
+    };
+    base.child(
+        div().absolute().inset_0().child(
+            canvas(move |bounds, _, _| halo_ring(bounds, 0.0), |_, _, _, _| ())
+                .absolute()
+                .inset_0()
+                .with_animation(
+                    "nas-success-halo",
+                    Animation::new(Duration::from_millis(HALO_MS)),
+                    move |_, delta| {
+                        // 打勾在 0–45% 画完；光晕与之重叠起跑，避免出现空窗。
+                        let local = (delta / 0.85).clamp(0.0, 1.0);
+                        render(local)
+                    },
+                ),
+        ),
     )
     .into_any_element()
+}
+
+fn halo_ring(bounds: Bounds<gpui::Pixels>, progress: f32) -> Option<Path> {
+    if progress >= 1.0 {
+        return None;
+    }
+    let size = f32::from(bounds.size.width.min(bounds.size.height));
+    let center = point(
+        px(f32::from(bounds.origin.x) + size / 2.0),
+        px(f32::from(bounds.origin.y) + size / 2.0),
+    );
+    // 0.26 → 0.47 个容器宽度：从贴着打勾扩到接近容器边缘，不越界。
+    let radius = size * (0.22 + 0.26 * ease_out(progress));
+    let mut builder = PathBuilder::stroke(px(1.8 * (1.0 - progress) + 0.4));
+    if let PathStyle::Stroke(options) = &mut builder.style {
+        options.line_cap = LineCap::Round;
+        options.line_join = LineJoin::Round;
+    }
+    let start = point(px(f32::from(center.x) + radius), center.y);
+    builder.move_to(start);
+    builder.arc_to(
+        point(px(radius), px(radius)),
+        px(0.),
+        true,
+        true,
+        point(px(f32::from(center.x) - radius), center.y),
+    );
+    builder.arc_to(point(px(radius), px(radius)), px(0.), true, true, start);
+    builder.build().ok()
+}
+
+/// 折线从左向右生长：`points` 为 0–1 归一化坐标（x 递增、y 从顶向下）。
+///
+/// 用 canvas 逐段绘制，进度控制已画出的段数与末段插值，实现「笔尖」向右推进。
+pub(crate) fn line_grow(
+    id: impl Into<ElementId>,
+    points: Vec<(f32, f32)>,
+    color: u32,
+) -> AnyElement {
+    let base = div().w_full().h(px(LINE_HEIGHT)).relative();
+    let draw = move |progress: f32| {
+        let points = points.clone();
+        canvas(
+            move |bounds, _, _| line_path(bounds, &points, progress),
+            move |_, path, window: &mut Window, _| {
+                if let Some(path) = path {
+                    window.paint_path(path, rgb(color));
+                }
+            },
+        )
+        .absolute()
+        .inset_0()
+    };
+    if theme::reduced_motion() {
+        return base.child(draw(1.0)).into_any_element();
+    }
+    base.child(
+        div().absolute().inset_0().child(
+            canvas(
+                move |bounds, _, _| line_path(bounds, &[], 0.0),
+                |_, _, _, _| (),
+            )
+            .absolute()
+            .inset_0()
+            .with_animation(id, Animation::new(Duration::from_millis(LINE_MS)), {
+                move |_, delta| draw(ease_out(delta))
+            }),
+        ),
+    )
+    .into_any_element()
+}
+
+fn line_path(bounds: Bounds<gpui::Pixels>, points: &[(f32, f32)], progress: f32) -> Option<Path> {
+    if points.len() < 2 || progress <= 0.0 {
+        return None;
+    }
+    let width = f32::from(bounds.size.width);
+    let height = f32::from(bounds.size.height);
+    let x0 = f32::from(bounds.origin.x);
+    let y0 = f32::from(bounds.origin.y);
+    let at = |index: usize| {
+        let (x, y) = points[index];
+        point(px(x0 + width * x), px(y0 + height * y))
+    };
+    let segments = (points.len() - 1) as f32;
+    let drawn = segments * progress.clamp(0.0, 1.0);
+    let mut builder = PathBuilder::stroke(px(1.8));
+    if let PathStyle::Stroke(options) = &mut builder.style {
+        options.line_cap = LineCap::Round;
+        options.line_join = LineJoin::Round;
+    }
+    builder.move_to(at(0));
+    let whole = drawn.floor() as usize;
+    for index in 1..=whole.min(points.len() - 1) {
+        builder.line_to(at(index));
+    }
+    let fraction = drawn - whole as f32;
+    if fraction > 0.0 && whole + 1 < points.len() {
+        let from = points[whole];
+        let to = points[whole + 1];
+        builder.line_to(point(
+            px(x0 + width * (from.0 + (to.0 - from.0) * fraction)),
+            px(y0 + height * (from.1 + (to.1 - from.1) * fraction)),
+        ));
+    }
+    builder.build().ok()
 }

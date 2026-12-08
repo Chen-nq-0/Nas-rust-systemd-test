@@ -104,6 +104,7 @@ pub(crate) enum RowActionKind {
     AskDeleteUser(String),
     ConfirmDeleteUser(String),
     CancelDeleteUser,
+    CloseDangerConfirm,
     CycleNewUserRole,
     CreateUser,
     PruneAudit,

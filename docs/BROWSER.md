@@ -46,8 +46,13 @@
   中文组合在合成事件下不稳定，需真机复验。
 - 首屏：静态资源 gzip/br（18.3 MB → 7.85/7.45 MB），`Cache-Control: no-cache` + ETag；
   启动占位改为文字 + 滑动进度条，减少动效时进度条静态显示。
+- 字段切换串值修复（2026-12-08 晚）：此前 `focusProxy` 用镜像 textarea 的 `ime.value` 初始化代理框，
+  而切换字段时镜像值由 GPUI 异步更新，导致「用户名」内容被带进「密码」框（实测代理值为
+  `m8adminm8-browser-password-123`，登录必失败）。现在按字段 id 各自缓存文本（`fieldValues`），
+  进入字段时把该字段的值写入代理并立即同步一次，离开字段前先把它当前文本存回自己的槽位。
+  实测切换后代理值分别为 `m8admin` / `m8-browser-password-123`，可正常登录。
 - 说明：headless 模拟的 `pointer: coarse` 与真实手机可能不同；真机软键盘与中文组合需部署后人工复验。
-  截图见 `acceptance/m9-20261208/mobile-*.png`。
+  截图见 `acceptance/m9-20261208/mobile-*.png` 与 `acceptance/m9-20261208/prod-214762a4/`。
 
 ## 4. 已知限制
 

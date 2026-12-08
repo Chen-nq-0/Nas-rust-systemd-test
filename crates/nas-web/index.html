@@ -224,6 +224,7 @@
         function syncToMirror() {
           var ime = mirror();
           if (!ime || !proxy) return;
+          if (activeFieldId) fieldValues[activeFieldId] = proxy.value;
           ime.value = proxy.value;
           try { ime.setSelectionRange(proxy.selectionStart, proxy.selectionEnd); } catch (e) {}
           ime.dispatchEvent(new InputEvent('input', {
@@ -242,17 +243,39 @@
           }
           return null;
         }
+        // 每个字段各自缓存一份文本：切换字段时镜像 textarea 的值由 GPUI 异步更新，
+        // 直接读 ime.value 会把上一个字段的内容带进新字段。
+        var fieldValues = {};
+        var activeFieldId = null;
+        function fieldValue(id) {
+          if (Object.prototype.hasOwnProperty.call(fieldValues, id)) return fieldValues[id];
+          return '';
+        }
         function focusProxy(field, x, y) {
           var ime = mirror();
           if (!ime) return false;
           var input = ensureProxy();
+          // 离开上一个字段前，把它当前文本存回自己的槽位。
+          if (activeFieldId && activeFieldId !== field.id) {
+            fieldValues[activeFieldId] = input.value;
+          }
+          var next = fieldValue(field.id);
           input.type = isPasswordField(field.id) ? 'password' : 'text';
-          input.value = ime.value;
-          try { input.setSelectionRange(ime.selectionStart || 0, ime.selectionEnd || 0); } catch (e) {}
+          input.value = next;
+          activeFieldId = field.id;
+          try { input.setSelectionRange(next.length, next.length); } catch (e) {}
+          ime.value = next;
           input.style.left = Math.max(0, x - 8) + 'px';
           input.style.top = Math.max(0, y - 8) + 'px';
           try { input.focus({ preventScroll: true }); } catch (e) { try { input.focus(); } catch (e2) {} }
-          return document.activeElement === input;
+          var focused = document.activeElement === input;
+          if (focused) {
+            // 立即把该字段的空值/既有值同步给画布，避免显示上一个字段的文本。
+            ime.dispatchEvent(new InputEvent('input', {
+              bubbles: true, cancelable: false, inputType: 'insertText'
+            }));
+          }
+          return focused;
         }
         var lastTouch = 0;
         function handleTouch(event) {

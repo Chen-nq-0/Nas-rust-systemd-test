@@ -237,27 +237,33 @@ fn muted(text: impl Into<gpui::SharedString>) -> Div {
 }
 
 fn trend(values: impl Iterator<Item = Option<f64>>, accent: u32) -> Div {
-    let mut count = 0;
-    let bars = values
+    let samples = values.collect::<Vec<_>>();
+    let count = samples.iter().filter(|value| value.is_some()).count();
+    // 折线只连有效样本，缺口处断开；归一化到 0–1，y 轴向下。
+    let points = samples
+        .iter()
         .enumerate()
-        .map(|(index, value)| {
-            if value.is_some() {
-                count += 1;
-            }
-            match value {
-                Some(value) => {
-                    let height = (value.clamp(0.0, 100.0) * 0.45) as f32 + 1.0;
-                    let bar = div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .rounded_t(px(2.))
-                        .bg(rgb(accent));
-                    motion::grow_bar(index, height, bar)
-                }
-                None => div().flex_1().min_w(px(0.)).into_any_element(),
-            }
+        .filter_map(|(index, value)| {
+            value.map(|value| {
+                let x = if samples.len() > 1 {
+                    index as f32 / (samples.len() - 1) as f32
+                } else {
+                    0.0
+                };
+                (x, 1.0 - (value.clamp(0.0, 100.0) / 100.0) as f32)
+            })
         })
         .collect::<Vec<_>>();
+    let body = if points.len() >= 2 {
+        motion::line_grow("nas-trend-line", points, accent)
+    } else {
+        div()
+            .h(px(56.))
+            .flex()
+            .items_center()
+            .child(muted("采样不足，等待下一次刷新"))
+            .into_any_element()
+    };
     div()
         .flex()
         .flex_col()
@@ -267,12 +273,9 @@ fn trend(values: impl Iterator<Item = Option<f64>>, accent: u32) -> Div {
                 .w_full()
                 .h(px(56.))
                 .bg(rgb(shell::subtle()))
-                .px(px(6.))
-                .pb(px(5.))
-                .flex()
-                .gap(px(2.))
-                .items_end()
-                .children(bars),
+                .rounded(px(6.))
+                .overflow_hidden()
+                .child(body),
         )
         .child(muted(if count < 2 {
             format!("{count} 个有效样本")
