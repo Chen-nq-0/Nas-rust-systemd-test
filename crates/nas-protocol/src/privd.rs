@@ -3,11 +3,16 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    LinuxGroup, LinuxUserStatus, SambaLogs, SetShareAclRequest, ShareAcl, ShareSpec, SmartHealth,
+    FirewallTable, LinuxGroup, LinuxUserStatus, NetworkTransactionPhase, SambaLogs,
+    SetShareAclRequest, ShareAcl, ShareSpec, SmartHealth,
 };
 
 pub const PRIVD_MAX_FRAME: usize = 64 * 1024;
 pub const DEFAULT_PRIVD_SOCKET: &str = "/run/rust-nas/nas-privd.sock";
+/// 单个 networkd 候选文件的上限。配置文件应当很小，超出视为误操作。
+pub const MAX_NETWORK_CONFIG_BYTES: usize = 32 * 1024;
+/// 自动回滚的默认等待时间（秒）。
+pub const NETWORK_ROLLBACK_SECONDS: u64 = 120;
 
 /// 受控挂载只允许落在固定目录下，避免任意路径挂载。
 pub const MOUNT_ROOT: &str = "/data/mnt";
@@ -79,6 +84,32 @@ pub enum PrivdRequest {
         path: String,
         entry: SetShareAclRequest,
     },
+    /// 只读读取 nftables 规则集摘要，固定参数 `/usr/bin/nft -j list ruleset`。
+    FirewallRuleset,
+    /// 校验候选文件与受保护接口，不写磁盘。
+    NetworkConfigCheck {
+        name: String,
+        content: String,
+        management_ip: Option<String>,
+    },
+    /// 应用受控 networkd 候选文件，并启动独立于 nasd 的自动回滚定时器。
+    NetworkConfigApply {
+        name: String,
+        content: String,
+        management_ip: Option<String>,
+    },
+    /// 管理员确认网络变更，取消自动回滚。
+    NetworkConfigConfirm {
+        transaction_id: String,
+    },
+    /// 立即恢复旧配置。
+    NetworkConfigRollback {
+        transaction_id: String,
+    },
+    /// 查询网络事务状态。
+    NetworkConfigStatus {
+        transaction_id: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -138,6 +169,28 @@ pub enum PrivdResponse {
     ShareAcl {
         acl: ShareAcl,
     },
+    FirewallRuleset {
+        tables: Vec<FirewallTable>,
+        rule_count: u32,
+        truncated: bool,
+    },
+    NetworkConfigChecked {
+        interfaces: Vec<String>,
+        blocked_reason: Option<String>,
+    },
+    NetworkConfigApplied {
+        transaction_id: String,
+        name: String,
+        rollback_at: i64,
+        interfaces: Vec<String>,
+    },
+    NetworkConfigPhase {
+        transaction_id: String,
+        name: String,
+        phase: NetworkTransactionPhase,
+        rollback_at: Option<i64>,
+        detail: Option<String>,
+    },
     Error {
         code: PrivdErrorCode,
         message: String,
@@ -161,6 +214,7 @@ pub enum PrivdErrorCode {
     ConfigInvalid,
     OperationFailed,
     ApplyUncertain,
+    TransactionNotFound,
 }
 
 /// 只接受普通块设备名（含分区），禁止斜杠、空白和大写。
@@ -206,6 +260,34 @@ pub fn valid_unit_name(unit: &str) -> bool {
             character.is_ascii_alphanumeric() || matches!(character, '@' | '.' | '_' | '-' | ':')
         })
         && unit.contains('.')
+}
+
+/// 受控 networkd 文件名：两位数字前缀、小写字母/数字/连字符，后缀必须是
+/// `network`、`link` 或 `netdev`。与 `docs/NETWORK.md` 的允许规则一致。
+pub fn valid_network_config_name(name: &str) -> bool {
+    if name.is_empty() || name.len() > 64 || name.contains('/') || name.contains('\\') {
+        return false;
+    }
+    let Some((stem, extension)) = name.rsplit_once('.') else {
+        return false;
+    };
+    if !matches!(extension, "network" | "link" | "netdev") {
+        return false;
+    }
+    let mut chars = stem.chars();
+    matches!(chars.next(), Some(first) if first.is_ascii_digit())
+        && matches!(chars.next(), Some(second) if second.is_ascii_digit())
+        && chars.all(|character| {
+            character.is_ascii_lowercase() || character.is_ascii_digit() || character == '-'
+        })
+}
+
+/// 网络事务 ID 固定为 16 位小写十六进制，不能携带路径。
+pub fn valid_network_transaction_id(id: &str) -> bool {
+    id.len() == 16
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
 }
 
 /// 4 字节大端长度前缀，便于双向读取定长帧。
@@ -262,6 +344,26 @@ mod tests {
                 shares: vec![sample_share()],
             },
             PrivdRequest::SambaStatus,
+            PrivdRequest::FirewallRuleset,
+            PrivdRequest::NetworkConfigCheck {
+                name: "20-wired.network".to_owned(),
+                content: "[Match]\nName=en*\n".to_owned(),
+                management_ip: None,
+            },
+            PrivdRequest::NetworkConfigApply {
+                name: "20-wired.network".to_owned(),
+                content: "[Match]\nName=en*\n".to_owned(),
+                management_ip: Some("192.168.8.10".to_owned()),
+            },
+            PrivdRequest::NetworkConfigConfirm {
+                transaction_id: "0123456789abcdef".to_owned(),
+            },
+            PrivdRequest::NetworkConfigRollback {
+                transaction_id: "0123456789abcdef".to_owned(),
+            },
+            PrivdRequest::NetworkConfigStatus {
+                transaction_id: "0123456789abcdef".to_owned(),
+            },
         ] {
             let frame = encode_frame(&request).expect("编码请求");
             let decoded: PrivdRequest = decode_frame(&frame[4..]).expect("解码请求");
@@ -301,12 +403,62 @@ mod tests {
                 active_state: "active".to_owned(),
                 sub_state: "running".to_owned(),
             },
+            PrivdResponse::FirewallRuleset {
+                tables: Vec::new(),
+                rule_count: 0,
+                truncated: false,
+            },
+            PrivdResponse::NetworkConfigChecked {
+                interfaces: vec!["enp1s0".to_owned()],
+                blocked_reason: None,
+            },
+            PrivdResponse::NetworkConfigApplied {
+                transaction_id: "0123456789abcdef".to_owned(),
+                name: "20-wired.network".to_owned(),
+                rollback_at: 1_800_000_000,
+                interfaces: vec!["enp1s0".to_owned()],
+            },
+            PrivdResponse::NetworkConfigPhase {
+                transaction_id: "0123456789abcdef".to_owned(),
+                name: "20-wired.network".to_owned(),
+                phase: crate::NetworkTransactionPhase::Pending,
+                rollback_at: Some(1_800_000_000),
+                detail: None,
+            },
         ];
         for response in responses {
             let frame = encode_frame(&response).expect("编码响应");
             let decoded: PrivdResponse = decode_frame(&frame[4..]).expect("解码响应");
             assert_eq!(decoded, response);
         }
+    }
+
+    #[test]
+    fn validates_network_config_names_and_transaction_ids() {
+        for name in [
+            "20-wired.network",
+            "99-default.link",
+            "10-bond0.netdev",
+            "50-a1.network",
+        ] {
+            assert!(valid_network_config_name(name), "{name}");
+        }
+        for name in [
+            "",
+            "20-wired.conf",
+            "2-wired.network",
+            "20-Wired.network",
+            "20-wired.network/../x",
+            "../20-wired.network",
+            "20_wired.network",
+            "20-wired.network.tmp",
+        ] {
+            assert!(!valid_network_config_name(name), "{name}");
+        }
+        assert!(valid_network_transaction_id("0123456789abcdef"));
+        assert!(!valid_network_transaction_id("0123456789ABCDEF"));
+        assert!(!valid_network_transaction_id("../0123456789ab"));
+        assert!(!valid_network_transaction_id("0123"));
     }
 
     #[test]

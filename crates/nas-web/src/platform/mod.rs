@@ -166,6 +166,12 @@ pub(crate) enum RowActionKind {
     GroupConfirmDelete,
     GroupCancelDelete,
     NetworkReload,
+    NetworkCandidateToggleDhcp,
+    NetworkCandidatePreview,
+    NetworkCandidateApply,
+    NetworkCandidateConfirm,
+    NetworkCandidateRollback,
+    NetworkTransactionRefresh,
 }
 
 pub(crate) fn events_sender() -> async_channel::Sender<PlatformEvent> {
@@ -185,6 +191,11 @@ fn events() -> (
 
 pub(crate) fn events_receiver() -> async_channel::Receiver<PlatformEvent> {
     events().1
+}
+
+/// 浏览器当前 Unix 秒，用于展示回滚倒计时。
+pub(crate) fn unix_now() -> i64 {
+    (js_sys::Date::now() / 1000.0) as i64
 }
 
 /// 把 Unix 秒格式化为浏览器本地时间。

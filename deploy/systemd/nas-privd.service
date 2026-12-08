@@ -18,18 +18,21 @@ UMask=0077
 NoNewPrivileges=yes
 # SMART 需要读取真实块设备并执行 ATA/NVMe 透传（CAP_SYS_RAWIO），
 # 受控挂载/卸载需要 CAP_SYS_ADMIN，因此特权助手必须看到真实 /dev。
+# nftables 只读规则集需要 CAP_NET_ADMIN；ip 与 networkctl 需要 AF_NETLINK。
 # Samba 账号库和共享目录 POSIX ACL 使用 DAC 与文件属主权限。
-CapabilityBoundingSet=CAP_CHOWN CAP_SYS_ADMIN CAP_SYS_RAWIO CAP_DAC_OVERRIDE CAP_FOWNER
+CapabilityBoundingSet=CAP_CHOWN CAP_SYS_ADMIN CAP_SYS_RAWIO CAP_DAC_OVERRIDE CAP_FOWNER CAP_NET_ADMIN
 PrivateTmp=yes
 PrivateDevices=no
 ProtectSystem=strict
 # 账号工具需要的 /etc 写权限由短生命周期单元单独获得。
-ReadWritePaths=/data/mnt -/etc/samba -/var/lib/samba -/var/cache/samba -/run/samba -/data/shares -/data/files
+# networkd 候选事务只写 /etc/systemd/network 与独立的备份/状态目录；
+# 应用与自动回滚都会写审计日志到 journald。
+ReadWritePaths=/data/mnt /etc/systemd/network -/var/lib/rust-nas/network-backup -/var/lib/rust-nas/network-transactions -/etc/samba -/var/lib/samba -/var/cache/samba -/run/samba -/data/shares -/data/files
 ProtectHome=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
-RestrictAddressFamilies=AF_UNIX
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
 RestrictNamespaces=yes
 LockPersonality=yes
 

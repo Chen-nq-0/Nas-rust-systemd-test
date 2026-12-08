@@ -2,7 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod network;
 pub mod privd;
+
+pub use network::*;
 
 pub const HEALTH_PATH: &str = "/api/v1/health";
 pub const AUTH_STATUS_PATH: &str = "/api/v1/auth/status";
@@ -609,6 +612,8 @@ pub struct NetworkOverviewResponse {
     pub addresses: Vec<NetworkAddress>,
     pub routes: Vec<NetworkRoute>,
     pub dns: DnsConfig,
+    /// `/proc/net/tcp{,6,udp,udp6}` 的连接状态汇总。
+    pub connections: NetworkConnectionCounts,
     pub collected_at: i64,
 }
 

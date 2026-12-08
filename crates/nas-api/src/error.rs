@@ -16,6 +16,9 @@ pub(crate) enum ApiError {
     SambaUnavailable,
     NetworkUnavailable,
     ShareApplyPending,
+    /// 网络变更结果不确定：特权助手可能已回滚，但无法确认。
+    NetworkApplyUncertain,
+    NetworkTransactionNotFound,
     FilesUnavailable,
     FilesIo,
     StorageUnavailable,
@@ -94,6 +97,16 @@ impl IntoResponse for ApiError {
                 StatusCode::SERVICE_UNAVAILABLE,
                 ErrorCode::ServiceUnavailable,
                 "共享配置的应用结果待确认，请重试原操作".to_owned(),
+            ),
+            Self::NetworkApplyUncertain => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                ErrorCode::ServiceUnavailable,
+                "网络变更结果不确定，请立即检查管理连接或通过 SSH 核对网络".to_owned(),
+            ),
+            Self::NetworkTransactionNotFound => (
+                StatusCode::NOT_FOUND,
+                ErrorCode::NotFound,
+                "网络事务不存在或已过期".to_owned(),
             ),
             Self::Unauthorized(message) => (
                 StatusCode::UNAUTHORIZED,

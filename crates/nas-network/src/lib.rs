@@ -9,11 +9,15 @@ use std::{
 };
 
 use nas_protocol::{
-    DnsConfig, NetworkAddress, NetworkInterface, NetworkOverviewResponse, NetworkRoute,
+    DnsConfig, NetworkAddress, NetworkConnectionCounts, NetworkInterface, NetworkOverviewResponse,
+    NetworkRoute, NetworkdConfigFile,
 };
 use serde_json::Value;
 use thiserror::Error;
 use tokio::{process::Command, time::timeout};
+
+pub mod connections;
+pub mod networkd;
 
 const DEFAULT_IP: &str = "/usr/bin/ip";
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -33,6 +37,8 @@ pub enum NetworkError {
     TooLarge,
     #[error("无法解析 ip 输出")]
     Parse(#[source] serde_json::Error),
+    #[error("无法读取 networkd 配置")]
+    Config(#[source] std::io::Error),
 }
 
 /// 可注入的只读数据源，测试与容器环境可以替换路径。
@@ -41,6 +47,9 @@ pub struct NetworkSource {
     sysfs: PathBuf,
     resolv: PathBuf,
     ip: PathBuf,
+    proc_net: PathBuf,
+    networkd_etc: PathBuf,
+    networkd_run: PathBuf,
 }
 
 impl Default for NetworkSource {
@@ -49,6 +58,9 @@ impl Default for NetworkSource {
             sysfs: PathBuf::from("/sys/class/net"),
             resolv: PathBuf::from("/etc/resolv.conf"),
             ip: PathBuf::from(DEFAULT_IP),
+            proc_net: PathBuf::from("/proc/net"),
+            networkd_etc: PathBuf::from("/etc/systemd/network"),
+            networkd_run: PathBuf::from("/run/systemd/network"),
         }
     }
 }
@@ -63,7 +75,33 @@ impl NetworkSource {
             sysfs: sysfs.into(),
             resolv: resolv.into(),
             ip: ip.into(),
+            proc_net: PathBuf::from("/proc/net"),
+            networkd_etc: PathBuf::from("/etc/systemd/network"),
+            networkd_run: PathBuf::from("/run/systemd/network"),
         }
+    }
+
+    /// 覆盖 `/proc/net` 与 networkd 配置目录，仅供测试注入。
+    pub fn with_paths(
+        mut self,
+        proc_net: impl Into<PathBuf>,
+        networkd_etc: impl Into<PathBuf>,
+        networkd_run: impl Into<PathBuf>,
+    ) -> Self {
+        self.proc_net = proc_net.into();
+        self.networkd_etc = networkd_etc.into();
+        self.networkd_run = networkd_run.into();
+        self
+    }
+
+    /// 只读列出 `/etc/systemd/network` 与 `/run/systemd/network`。
+    pub fn networkd_configs(&self) -> Result<Vec<NetworkdConfigFile>, NetworkError> {
+        networkd::list_configs(&self.networkd_etc, &self.networkd_run)
+    }
+
+    /// `/proc/net/tcp{,6,udp,udp6}` 的连接状态汇总。
+    pub fn connection_counts(&self) -> NetworkConnectionCounts {
+        connections::read(&self.proc_net)
     }
 
     pub async fn overview(&self) -> Result<NetworkOverviewResponse, NetworkError> {
@@ -90,11 +128,13 @@ impl NetworkSource {
                 ))
         });
         let dns = self.dns()?;
+        let connections = self.connection_counts();
         Ok(NetworkOverviewResponse {
             interfaces,
             addresses,
             routes,
             dns,
+            connections,
             collected_at: crate::unix_now(),
         })
     }

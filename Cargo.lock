@@ -3095,8 +3095,10 @@ dependencies = [
 name = "nas-network"
 version = "0.1.0"
 dependencies = [
+ "hex",
  "nas-protocol",
  "serde_json",
+ "sha2 0.10.9",
  "thiserror",
  "tokio",
 ]
@@ -3105,11 +3107,15 @@ dependencies = [
 name = "nas-privd"
 version = "0.1.0"
 dependencies = [
+ "hex",
+ "nas-network",
  "nas-protocol",
  "nas-shares",
  "nas-storage",
  "nas-users",
+ "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tokio",
  "tracing",
  "tracing-subscriber",

@@ -22,6 +22,8 @@ use tokio::{
 use tracing_subscriber::{EnvFilter, filter::LevelFilter};
 
 mod command;
+mod firewall;
+mod network_config;
 mod samba;
 mod samba_config;
 
@@ -76,6 +78,9 @@ async fn main() -> ExitCode {
         eprintln!("无法初始化日志：{error}");
         return ExitCode::FAILURE;
     }
+    if let Some(exit) = handle_subcommand().await {
+        return exit;
+    }
     match run().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -83,6 +88,27 @@ async fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// 自动回滚单元以 `nas-privd net-rollback <事务ID>` 调用自身；不启动监听。
+async fn handle_subcommand() -> Option<ExitCode> {
+    let mut args = env::args().skip(1);
+    if args.next().as_deref() != Some("net-rollback") {
+        return None;
+    }
+    let Some(transaction_id) = args.next() else {
+        tracing::error!("net-rollback 缺少事务 ID");
+        return Some(ExitCode::from(64));
+    };
+    Some(
+        match network_config::rollback_if_pending(&transaction_id).await {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                tracing::error!(error, transaction_id, "网络自动回滚失败");
+                ExitCode::FAILURE
+            }
+        },
+    )
 }
 
 fn init_logging() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -266,6 +292,88 @@ async fn handle_request(request: PrivdRequest) -> PrivdResponse {
         PrivdRequest::SetShareAcl { path, entry } => {
             samba_config::share_acl(&path, Some(entry)).await
         }
+        PrivdRequest::FirewallRuleset => match firewall::ruleset().await {
+            Ok((tables, rule_count, truncated)) => PrivdResponse::FirewallRuleset {
+                tables,
+                rule_count,
+                truncated,
+            },
+            Err(message) => operation_failed(message),
+        },
+        PrivdRequest::NetworkConfigCheck {
+            name,
+            content,
+            management_ip,
+        } => match network_config::check(&name, &content, management_ip.as_deref()).await {
+            Ok(check) => PrivdResponse::NetworkConfigChecked {
+                interfaces: check.interfaces,
+                blocked_reason: check.blocked_reason,
+            },
+            Err(error) => PrivdResponse::Error {
+                code: error.code(),
+                message: error.message().to_owned(),
+            },
+        },
+        PrivdRequest::NetworkConfigApply {
+            name,
+            content,
+            management_ip,
+        } => match network_config::apply(&name, &content, management_ip.as_deref(), "nasd").await {
+            Ok(applied) => PrivdResponse::NetworkConfigApplied {
+                transaction_id: applied.transaction_id,
+                name: applied.name,
+                rollback_at: applied.rollback_at,
+                interfaces: applied.interfaces,
+            },
+            Err(error) => PrivdResponse::Error {
+                code: error.code(),
+                message: error.message().to_owned(),
+            },
+        },
+        PrivdRequest::NetworkConfigConfirm { transaction_id } => {
+            match network_config::confirm(&transaction_id) {
+                Ok(status) => phase_response(&transaction_id, status),
+                Err(error) => PrivdResponse::Error {
+                    code: error.code(),
+                    message: error.message().to_owned(),
+                },
+            }
+        }
+        PrivdRequest::NetworkConfigRollback { transaction_id } => {
+            match network_config::rollback(&transaction_id).await {
+                Ok(status) => phase_response(&transaction_id, status),
+                Err(error) => PrivdResponse::Error {
+                    code: error.code(),
+                    message: error.message().to_owned(),
+                },
+            }
+        }
+        PrivdRequest::NetworkConfigStatus { transaction_id } => {
+            match network_config::status(&transaction_id) {
+                Ok(Some(status)) => phase_response(&transaction_id, status),
+                Ok(None) => PrivdResponse::Error {
+                    code: PrivdErrorCode::TransactionNotFound,
+                    message: "网络事务不存在或已过期。".to_owned(),
+                },
+                Err(error) => PrivdResponse::Error {
+                    code: error.code(),
+                    message: error.message().to_owned(),
+                },
+            }
+        }
+    }
+}
+
+fn phase_response(
+    transaction_id: &str,
+    status: network_config::TransactionStatus,
+) -> PrivdResponse {
+    PrivdResponse::NetworkConfigPhase {
+        transaction_id: transaction_id.to_owned(),
+        name: status.name,
+        phase: status.phase,
+        rollback_at: status.rollback_at,
+        detail: status.detail,
     }
 }
 
@@ -697,6 +805,20 @@ mod tests {
             },
             PrivdRequest::WriteShares {
                 shares: vec![invalid_share()],
+            },
+            PrivdRequest::NetworkConfigApply {
+                name: "../etc/passwd".to_owned(),
+                content: "[Match]\nName=lo\n[Network]\nDHCP=yes\n".to_owned(),
+                management_ip: None,
+            },
+            PrivdRequest::NetworkConfigConfirm {
+                transaction_id: "../state".to_owned(),
+            },
+            PrivdRequest::NetworkConfigRollback {
+                transaction_id: "0123456789ABCDEF".to_owned(),
+            },
+            PrivdRequest::NetworkConfigStatus {
+                transaction_id: String::new(),
             },
         ] {
             match handle_request(request).await {

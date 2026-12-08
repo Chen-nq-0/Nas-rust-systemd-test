@@ -241,6 +241,17 @@ pub fn router_with_options(
             post(storage::mount).delete(storage::unmount),
         )
         .route("/network/overview", get(network::overview))
+        .route("/network/networkd", get(network::networkd))
+        .route("/network/networkd/preview", post(network::preview))
+        .route("/network/networkd/apply", post(network::apply))
+        .route("/network/networkd/confirm", post(network::confirm))
+        .route("/network/networkd/rollback", post(network::rollback))
+        .route(
+            "/network/networkd/transactions/{id}",
+            get(network::transaction),
+        )
+        .route("/network/firewall", get(network::firewall))
+        .route("/network/services", get(network::services))
         .route("/shares", get(shares::list).post(shares::create))
         .route(
             "/shares/{name}",
@@ -398,6 +409,14 @@ async fn health(State(state): State<ApiState>) -> Result<Json<HealthResponse>, A
         storage::mount,
         storage::unmount,
         network::overview,
+        network::networkd,
+        network::firewall,
+        network::services,
+        network::preview,
+        network::apply,
+        network::confirm,
+        network::rollback,
+        network::transaction,
         shares::list,
         shares::create,
         shares::update,
@@ -453,6 +472,25 @@ async fn health(State(state): State<ApiState>) -> Result<Json<HealthResponse>, A
             nas_protocol::NetworkAddress,
             nas_protocol::NetworkRoute,
             nas_protocol::DnsConfig,
+            nas_protocol::NetworkConnectionCounts,
+            nas_protocol::NetworkdConfigsResponse,
+            nas_protocol::NetworkdConfigFile,
+            nas_protocol::FirewallResponse,
+            nas_protocol::FirewallTable,
+            nas_protocol::FirewallChain,
+            nas_protocol::NetworkServicesResponse,
+            nas_protocol::NetworkServiceState,
+            nas_protocol::NetworkCandidateSpec,
+            nas_protocol::NetworkCandidatePreviewRequest,
+            nas_protocol::NetworkCandidatePreviewResponse,
+            nas_protocol::NetworkConfigApplyRequest,
+            nas_protocol::NetworkConfigApplyResponse,
+            nas_protocol::NetworkConfigConfirmRequest,
+            nas_protocol::NetworkConfigConfirmResponse,
+            nas_protocol::NetworkConfigRollbackRequest,
+            nas_protocol::NetworkConfigRollbackResponse,
+            nas_protocol::NetworkTransactionResponse,
+            nas_protocol::NetworkTransactionPhase,
             nas_protocol::SharesResponse,
             nas_protocol::LinuxUserStatus,
             nas_protocol::LinuxUsersResponse,
@@ -2135,6 +2173,129 @@ mod tests {
         assert!(!overview.interfaces.is_empty(), "应至少有一个网卡");
         assert!(!overview.routes.is_empty(), "应至少有一条路由");
         assert!(!overview.dns.source.is_empty(), "应标明 DNS 来源");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn network_admin_endpoints_require_admin_and_confirmations()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (app, _database) = app().await?;
+        for path in [
+            nas_protocol::NETWORK_NETWORKD_PATH,
+            nas_protocol::NETWORK_FIREWALL_PATH,
+            nas_protocol::NETWORK_SERVICES_PATH,
+        ] {
+            assert_eq!(
+                send(&app, Request::get(path).body(Body::empty())?)
+                    .await
+                    .status(),
+                StatusCode::UNAUTHORIZED,
+                "{path}"
+            );
+        }
+        let cookie = session_cookie(&send(&app, bootstrap_request("admin", ADMIN_PASSWORD)).await);
+
+        // 预览先做本地校验；没有特权助手时返回 503 而不是伪造“安全”。
+        let spec = json!({
+            "spec": {
+                "name": "20-wired.network",
+                "match_names": ["en*"],
+                "dhcp": false,
+                "addresses": ["192.168.8.50/24"],
+                "gateway": "192.168.8.1",
+                "dns": ["1.1.1.1"]
+            }
+        });
+        let preview = |body: serde_json::Value| {
+            authed_json_request(
+                Method::POST,
+                nas_protocol::NETWORK_NETWORKD_PREVIEW_PATH,
+                &cookie,
+                body,
+            )
+        };
+        assert_eq!(
+            send(&app, preview(spec.clone())).await.status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        let mut bad = spec.clone();
+        bad["spec"]["name"] = json!("../20-wired.network");
+        assert_eq!(
+            send(&app, preview(bad)).await.status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        let mut no_address = spec;
+        no_address["spec"]["dhcp"] = json!(false);
+        no_address["spec"]["addresses"] = json!([]);
+        assert_eq!(
+            send(&app, preview(no_address)).await.status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+
+        // 应用必须带 x-nas-confirm=文件名；确认后因无特权助手返回 503。
+        let body = json!({
+            "name": "20-wired.network",
+            "content": "[Match]\nName=en*\n\n[Network]\nDHCP=yes\n"
+        });
+        assert_eq!(
+            send(
+                &app,
+                authed_json_request(
+                    Method::POST,
+                    nas_protocol::NETWORK_NETWORKD_APPLY_PATH,
+                    &cookie,
+                    body.clone(),
+                )
+            )
+            .await
+            .status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        let mut request = authed_json_request(
+            Method::POST,
+            nas_protocol::NETWORK_NETWORKD_APPLY_PATH,
+            &cookie,
+            body,
+        );
+        request.headers_mut().insert(
+            nas_protocol::SHARE_CONFIRM_HEADER,
+            "20-wired.network".parse()?,
+        );
+        assert_eq!(
+            send(&app, request).await.status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+
+        // 只读用户不能读取 networkd 文件与防火墙，但可以看白名单服务（无助手时 503）。
+        let create = authed_json_request(
+            Method::POST,
+            USERS_PATH,
+            &cookie,
+            json!({"username": "viewer", "password": "viewer-password-123", "role": "readonly"}),
+        );
+        assert_eq!(send(&app, create).await.status(), StatusCode::OK);
+        let viewer =
+            session_cookie(&send(&app, login_request("viewer", "viewer-password-123")).await);
+        for path in [
+            nas_protocol::NETWORK_NETWORKD_PATH,
+            nas_protocol::NETWORK_FIREWALL_PATH,
+        ] {
+            let request = Request::get(path)
+                .header(header::COOKIE, &viewer)
+                .body(Body::empty())?;
+            assert_eq!(
+                send(&app, request).await.status(),
+                StatusCode::FORBIDDEN,
+                "{path}"
+            );
+        }
+        let request = Request::get(nas_protocol::NETWORK_SERVICES_PATH)
+            .header(header::COOKIE, &viewer)
+            .body(Body::empty())?;
+        assert_eq!(
+            send(&app, request).await.status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
         Ok(())
     }
 

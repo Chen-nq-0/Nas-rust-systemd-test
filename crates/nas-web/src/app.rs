@@ -7,11 +7,12 @@ use gpui::{
 use wasm_bindgen::prelude::wasm_bindgen;
 
 use nas_protocol::{
-    AclPrincipal, AuditEventSummary, AuditOutcome, DiskInfo, FileEntry, FileKind, JobState,
-    JobSummary, LinuxUserStatus, ListOrder, ListSort, MountCapacity, MountRequest,
-    NetworkOverviewResponse, PreviewKind, PreviewResponse, SambaStatusInfo, SessionInfo,
-    SetShareAclRequest, ShareSpec, SmartHealth, SystemMetricsResponse, TrashEntry, UserRole,
-    UserSummary,
+    AclPrincipal, AuditEventSummary, AuditOutcome, DiskInfo, FileEntry, FileKind, FirewallResponse,
+    JobState, JobSummary, LinuxUserStatus, ListOrder, ListSort, MountCapacity, MountRequest,
+    NetworkCandidatePreviewResponse, NetworkCandidateSpec, NetworkConfigApplyResponse,
+    NetworkOverviewResponse, NetworkServiceState, NetworkServicesResponse, NetworkdConfigsResponse,
+    PreviewKind, PreviewResponse, SambaStatusInfo, SessionInfo, SetShareAclRequest, ShareSpec,
+    SmartHealth, SystemMetricsResponse, TrashEntry, UserRole, UserSummary,
 };
 
 use crate::dashboard::{self, MetricHistory};
@@ -262,6 +263,26 @@ struct Prototype {
     network: Option<NetworkOverviewResponse>,
     network_loading: bool,
     network_error: Option<String>,
+    networkd: Option<NetworkdConfigsResponse>,
+    networkd_loading: bool,
+    networkd_error: Option<String>,
+    firewall: Option<FirewallResponse>,
+    firewall_loading: bool,
+    firewall_error: Option<String>,
+    network_services: Option<NetworkServicesResponse>,
+    network_services_loading: bool,
+    network_services_error: Option<String>,
+    candidate_dhcp: bool,
+    candidate_preview: Option<NetworkCandidatePreviewResponse>,
+    candidate_loading: bool,
+    candidate_error: Option<String>,
+    candidate_note: Option<String>,
+    network_pending: Option<NetworkConfigApplyResponse>,
+    candidate_name_field: Entity<TextField>,
+    candidate_match_field: Entity<TextField>,
+    candidate_address_field: Entity<TextField>,
+    candidate_gateway_field: Entity<TextField>,
+    candidate_dns_field: Entity<TextField>,
     groups: Vec<nas_protocol::LinuxGroup>,
     group_field: Entity<TextField>,
     pending_group_delete: Option<String>,
@@ -311,6 +332,51 @@ impl Prototype {
             mount_device: mount_device_field,
             mount_name: mount_name_field,
         } = fields;
+        let candidate_name_field = cx.new(|cx| {
+            TextField::with_options(
+                "候选文件名，例如 20-wired.network",
+                "nas-network-candidate-name",
+                false,
+                Some("nas-box-network-candidate-name"),
+                cx,
+            )
+        });
+        let candidate_match_field = cx.new(|cx| {
+            TextField::with_options(
+                "接口匹配，例如 en* 或 enp1s0",
+                "nas-network-candidate-match",
+                false,
+                Some("nas-box-network-candidate-match"),
+                cx,
+            )
+        });
+        let candidate_address_field = cx.new(|cx| {
+            TextField::with_options(
+                "静态地址，例如 192.168.8.50/24（可用逗号分隔）",
+                "nas-network-candidate-address",
+                false,
+                Some("nas-box-network-candidate-address"),
+                cx,
+            )
+        });
+        let candidate_gateway_field = cx.new(|cx| {
+            TextField::with_options(
+                "网关，例如 192.168.8.1（可留空）",
+                "nas-network-candidate-gateway",
+                false,
+                Some("nas-box-network-candidate-gateway"),
+                cx,
+            )
+        });
+        let candidate_dns_field = cx.new(|cx| {
+            TextField::with_options(
+                "DNS，例如 1.1.1.1（可留空）",
+                "nas-network-candidate-dns",
+                false,
+                Some("nas-box-network-candidate-dns"),
+                cx,
+            )
+        });
         let receiver = platform::events_receiver();
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(event) = receiver.recv().await {
@@ -556,6 +622,26 @@ impl Prototype {
             network: None,
             network_loading: false,
             network_error: None,
+            networkd: None,
+            networkd_loading: false,
+            networkd_error: None,
+            firewall: None,
+            firewall_loading: false,
+            firewall_error: None,
+            network_services: None,
+            network_services_loading: false,
+            network_services_error: None,
+            candidate_dhcp: false,
+            candidate_preview: None,
+            candidate_loading: false,
+            candidate_error: None,
+            candidate_note: None,
+            network_pending: None,
+            candidate_name_field,
+            candidate_match_field,
+            candidate_address_field,
+            candidate_gateway_field,
+            candidate_dns_field,
             groups: Vec::new(),
             group_field: cx.new(|cx| {
                 TextField::with_options(
@@ -644,7 +730,7 @@ impl Prototype {
                 self.refresh_shares(cx);
             }
             if route == Route::Network && matches!(self.auth, AuthState::SignedIn(_)) {
-                self.refresh_network(cx);
+                self.refresh_network_page(cx);
             }
             self.sync_accessible_page();
             cx.notify();
@@ -1119,7 +1205,16 @@ impl Prototype {
                 self.pending_group_delete = None;
                 cx.notify();
             }
-            RowActionKind::NetworkReload => self.refresh_network(cx),
+            RowActionKind::NetworkReload => self.refresh_network_page(cx),
+            RowActionKind::NetworkCandidateToggleDhcp => {
+                self.candidate_dhcp = !self.candidate_dhcp;
+                cx.notify();
+            }
+            RowActionKind::NetworkCandidatePreview => self.network_candidate_preview(cx),
+            RowActionKind::NetworkCandidateApply => self.network_candidate_apply(cx),
+            RowActionKind::NetworkCandidateConfirm => self.network_transaction_confirm(cx),
+            RowActionKind::NetworkCandidateRollback => self.network_transaction_rollback(cx),
+            RowActionKind::NetworkTransactionRefresh => self.network_transaction_refresh(cx),
             RowActionKind::LinuxUserCreate => self.linux_user_create(cx),
             RowActionKind::LinuxUserToggleLock { name, locked } => {
                 self.linux_user_toggle_lock(name, locked, cx)
@@ -2546,6 +2641,68 @@ impl Prototype {
             })
             .child(list)
     }
+}
+
+/// 逗号、空格或换行分隔的列表，忽略空项并去重。
+fn split_network_list(value: &str) -> Vec<String> {
+    let mut items = Vec::new();
+    for item in value.split([',', '，', ' ', '\n', '\t']) {
+        let item = item.trim();
+        if !item.is_empty() && !items.iter().any(|existing: &String| existing == item) {
+            items.push(item.to_owned());
+        }
+    }
+    items
+}
+
+/// 以等宽小字号展示多行文本；只渲染前 `limit` 行。
+fn code_lines(text: &str, limit: usize) -> impl IntoElement {
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .p(px(8.))
+        .bg(rgb(0xf4f6fa))
+        .children(text.lines().take(limit).map(|line| {
+            div().text_sm().child(if line.is_empty() {
+                "\u{00a0}".to_owned()
+            } else {
+                line.to_owned()
+            })
+        }))
+}
+
+fn network_service_card(service: &NetworkServiceState) -> impl IntoElement {
+    div()
+        .min_w(px(220.))
+        .flex()
+        .flex_col()
+        .gap_1()
+        .p(px(12.))
+        .border_1()
+        .border_color(rgb(shell::BORDER))
+        .bg(rgb(shell::PANEL))
+        .child(div().text_size(px(13.)).child(service.unit.clone()))
+        .child(
+            div()
+                .text_sm()
+                .text_color(rgb(shell::MUTED))
+                .child(if service.installed {
+                    format!(
+                        "{} / {}",
+                        service
+                            .active_state
+                            .clone()
+                            .unwrap_or_else(|| "未知".to_owned()),
+                        service
+                            .sub_state
+                            .clone()
+                            .unwrap_or_else(|| "未知".to_owned())
+                    )
+                } else {
+                    "未安装".to_owned()
+                }),
+        )
 }
 
 fn marked_field(id: &'static str, field: Entity<TextField>) -> impl IntoElement {
@@ -5339,8 +5496,613 @@ impl Prototype {
             .child(div().text_size(px(14.)).child("网卡"))
             .child(interfaces)
             .children(dns)
+            .child(div().text_size(px(14.)).child("连接计数"))
+            .child(match &self.network {
+                Some(overview) => div()
+                    .text_sm()
+                    .text_color(rgb(shell::MUTED))
+                    .child(format!(
+                        "TCP 监听 {} · 已建立 {} · 总连接 {} / UDP 绑定 {} · 总条目 {}",
+                        overview.connections.tcp_listen,
+                        overview.connections.tcp_established,
+                        overview.connections.tcp_total,
+                        overview.connections.udp_bound,
+                        overview.connections.udp_total
+                    ))
+                    .into_any_element(),
+                None => div()
+                    .text_sm()
+                    .text_color(rgb(shell::MUTED))
+                    .child("尚未读取连接计数。")
+                    .into_any_element(),
+            })
             .child(div().text_size(px(14.)).child("路由"))
             .child(routes)
+            .child(div().text_size(px(14.)).child("networkd 配置"))
+            .child(self.render_networkd_section())
+            .child(div().text_size(px(14.)).child("防火墙"))
+            .child(self.render_firewall_section())
+            .child(div().text_size(px(14.)).child("网络服务"))
+            .child(self.render_network_services_section())
+            .children(
+                self.is_admin()
+                    .then(|| self.render_network_candidate_section()),
+            )
+    }
+
+    fn refresh_network_page(&mut self, cx: &mut Context<Self>) {
+        self.refresh_network(cx);
+        self.refresh_networkd(cx);
+        self.refresh_firewall(cx);
+        self.refresh_network_services(cx);
+    }
+
+    fn refresh_networkd(&mut self, cx: &mut Context<Self>) {
+        if self.networkd_loading || !matches!(self.auth, AuthState::SignedIn(_)) || !self.is_admin()
+        {
+            return;
+        }
+        self.networkd_loading = true;
+        self.networkd_error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = network_api::networkd().await;
+            let _ = this.update(cx, |view, cx| {
+                view.networkd_loading = false;
+                match result {
+                    Ok(body) => view.networkd = Some(body),
+                    Err(error) => {
+                        let message = format!("无法读取 networkd 配置。{error}");
+                        platform::announce(&message);
+                        view.networkd_error = Some(message);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn refresh_firewall(&mut self, cx: &mut Context<Self>) {
+        if self.firewall_loading || !matches!(self.auth, AuthState::SignedIn(_)) || !self.is_admin()
+        {
+            return;
+        }
+        self.firewall_loading = true;
+        self.firewall_error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = network_api::firewall().await;
+            let _ = this.update(cx, |view, cx| {
+                view.firewall_loading = false;
+                match result {
+                    Ok(body) => view.firewall = Some(body),
+                    Err(error) => {
+                        let message = format!("无法读取防火墙规则。{error}");
+                        platform::announce(&message);
+                        view.firewall_error = Some(message);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn refresh_network_services(&mut self, cx: &mut Context<Self>) {
+        if self.network_services_loading || !matches!(self.auth, AuthState::SignedIn(_)) {
+            return;
+        }
+        self.network_services_loading = true;
+        self.network_services_error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = network_api::services().await;
+            let _ = this.update(cx, |view, cx| {
+                view.network_services_loading = false;
+                match result {
+                    Ok(body) => view.network_services = Some(body),
+                    Err(error) => {
+                        let message = format!("无法读取网络服务状态。{error}");
+                        view.network_services_error = Some(message);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn candidate_spec(&self, cx: &Context<Self>) -> NetworkCandidateSpec {
+        let text = |field: &Entity<TextField>| field.read(cx).text().trim().to_owned();
+        let name = text(&self.candidate_name_field);
+        let match_names = split_network_list(&text(&self.candidate_match_field));
+        let addresses = split_network_list(&text(&self.candidate_address_field));
+        let dns = split_network_list(&text(&self.candidate_dns_field));
+        let gateway = text(&self.candidate_gateway_field);
+        NetworkCandidateSpec {
+            name,
+            match_names,
+            dhcp: self.candidate_dhcp,
+            addresses,
+            gateway: (!gateway.is_empty()).then_some(gateway),
+            dns,
+        }
+    }
+
+    fn network_candidate_preview(&mut self, cx: &mut Context<Self>) {
+        if self.candidate_loading || !self.is_admin() {
+            return;
+        }
+        let spec = self.candidate_spec(cx);
+        self.candidate_loading = true;
+        self.candidate_error = None;
+        self.candidate_note = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = network_api::preview(&spec).await;
+            let _ = this.update(cx, |view, cx| {
+                view.candidate_loading = false;
+                match result {
+                    Ok(preview) => {
+                        if let Some(reason) = &preview.blocked_reason {
+                            view.candidate_error = Some(format!("安全策略拒绝：{reason}"));
+                        }
+                        view.candidate_preview = Some(preview);
+                    }
+                    Err(error) => {
+                        let message = format!("候选预览失败。{error}");
+                        platform::announce(&message);
+                        view.candidate_preview = None;
+                        view.candidate_error = Some(message);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn network_candidate_apply(&mut self, cx: &mut Context<Self>) {
+        if self.candidate_loading {
+            return;
+        }
+        let Some(preview) = self.candidate_preview.clone() else {
+            return;
+        };
+        if preview.blocked_reason.is_some() {
+            return;
+        }
+        self.candidate_loading = true;
+        self.candidate_error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = network_api::apply(&preview.name, &preview.content).await;
+            let _ = this.update(cx, |view, cx| {
+                view.candidate_loading = false;
+                match result {
+                    Ok(applied) => {
+                        let message = format!(
+                            "候选 {} 已应用（事务 {}），请在倒计时结束前确认连接正常。",
+                            applied.name, applied.transaction_id
+                        );
+                        platform::announce(&message);
+                        view.candidate_note = Some(message);
+                        view.network_pending = Some(applied);
+                        view.refresh_network_page(cx);
+                    }
+                    Err(error) => {
+                        let message = format!("应用候选失败。{error}");
+                        platform::announce(&message);
+                        view.candidate_error = Some(message);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn network_transaction_confirm(&mut self, cx: &mut Context<Self>) {
+        let Some(pending) = self.network_pending.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let result = network_api::confirm(&pending.transaction_id).await;
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok(body) => {
+                        platform::announce(&body.note);
+                        view.candidate_note = Some(body.note);
+                        view.network_pending = None;
+                    }
+                    Err(error) => {
+                        view.candidate_error =
+                            Some(format!("确认失败：{error}。若已超时，旧配置应已自动恢复。"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn network_transaction_rollback(&mut self, cx: &mut Context<Self>) {
+        let Some(pending) = self.network_pending.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let result = network_api::rollback(&pending.transaction_id).await;
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok(body) => {
+                        platform::announce(&body.note);
+                        view.candidate_note = Some(body.note);
+                        view.network_pending = None;
+                        view.refresh_network_page(cx);
+                    }
+                    Err(error) => {
+                        view.candidate_error = Some(format!("回滚失败：{error}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn network_transaction_refresh(&mut self, cx: &mut Context<Self>) {
+        let Some(pending) = self.network_pending.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let result = network_api::transaction(&pending.transaction_id).await;
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok(status) => {
+                        let phase = match status.phase {
+                            nas_protocol::NetworkTransactionPhase::Pending => "等待确认",
+                            nas_protocol::NetworkTransactionPhase::Confirmed => "已确认",
+                            nas_protocol::NetworkTransactionPhase::RolledBack => "已回滚",
+                            nas_protocol::NetworkTransactionPhase::Failed => "失败，需要人工检查",
+                            nas_protocol::NetworkTransactionPhase::Unknown => "未知",
+                        };
+                        view.candidate_note = Some(format!(
+                            "事务 {} 当前状态：{}。{}",
+                            status.transaction_id,
+                            phase,
+                            status.detail.unwrap_or_default()
+                        ));
+                        if !matches!(status.phase, nas_protocol::NetworkTransactionPhase::Pending) {
+                            view.network_pending = None;
+                            view.refresh_network_page(cx);
+                        }
+                    }
+                    Err(error) => view.candidate_error = Some(format!("读取事务状态失败：{error}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn render_networkd_section(&self) -> impl IntoElement {
+        let mut rows = div().w_full().flex().flex_col().gap_2();
+        if let Some(body) = &self.networkd {
+            if body.files.is_empty() {
+                rows = rows.child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(shell::MUTED))
+                        .child("配置目录中没有 .network/.link/.netdev 文件。"),
+                );
+            }
+            for file in &body.files {
+                let sha: String = file.sha256.chars().take(12).collect();
+                rows = rows.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .p(px(12.))
+                        .border_1()
+                        .border_color(rgb(shell::BORDER))
+                        .bg(rgb(shell::PANEL))
+                        .child(
+                            div()
+                                .min_w(px(200.))
+                                .flex_1()
+                                .text_size(px(13.))
+                                .child(format!("{} · {}", file.name, file.source)),
+                        )
+                        .child(div().text_sm().text_color(rgb(shell::MUTED)).child(format!(
+                            "{} · {} 字节 · sha256 {}",
+                            file.kind, file.size_bytes, sha
+                        )))
+                        .child(div().text_sm().text_color(rgb(shell::MUTED)).child(
+                            if file.sections.is_empty() {
+                                "无段落信息".to_owned()
+                            } else {
+                                file.sections.join(" · ")
+                            },
+                        ))
+                        .when(!file.applyable, |row| {
+                            row.child(div().text_sm().text_color(rgb(0x8d3b29)).child("不可应用"))
+                        }),
+                );
+            }
+        }
+        if let Some(error) = &self.networkd_error {
+            rows = rows.child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(0x8d3b29))
+                    .child(error.clone()),
+            );
+        }
+        if self.networkd_loading {
+            rows = rows.child(div().text_sm().child("正在读取 networkd 配置…"));
+        }
+        rows
+    }
+
+    fn render_firewall_section(&self) -> impl IntoElement {
+        let mut rows = div().w_full().flex().flex_col().gap_2();
+        if let Some(body) = &self.firewall {
+            if body.tables.is_empty() {
+                rows = rows.child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(shell::MUTED))
+                        .child("nftables 规则集为空。"),
+                );
+            }
+            if body.truncated {
+                rows = rows.child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(0x8d3b29))
+                        .child("规则集超过展示上限，结果已裁剪。"),
+                );
+            }
+            for table in &body.tables {
+                let mut card = div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p(px(12.))
+                    .border_1()
+                    .border_color(rgb(shell::BORDER))
+                    .bg(rgb(shell::PANEL))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .child(format!("{} {}", table.family, table.name)),
+                    )
+                    .child(div().text_sm().text_color(rgb(shell::MUTED)).child(format!(
+                        "链 {} · 规则 {} · 集合 {} · 映射 {}",
+                        table.chains.len(),
+                        table.rule_count,
+                        table.set_count,
+                        table.map_count
+                    )));
+                for chain in table.chains.iter().take(8) {
+                    card =
+                        card.child(div().text_sm().text_color(rgb(shell::MUTED)).child(format!(
+                            "{}：规则 {}{}{}",
+                            chain.name,
+                            chain.rule_count,
+                            chain
+                                .policy
+                                .as_ref()
+                                .map(|policy| format!(" · 策略 {policy}"))
+                                .unwrap_or_default(),
+                            chain
+                                .hook
+                                .as_ref()
+                                .map(|hook| format!(" · 钩子 {hook}"))
+                                .unwrap_or_default()
+                        )));
+                }
+                rows = rows.child(card);
+            }
+        }
+        if let Some(error) = &self.firewall_error {
+            rows = rows.child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(0x8d3b29))
+                    .child(error.clone()),
+            );
+        }
+        if self.firewall_loading {
+            rows = rows.child(div().text_sm().child("正在读取防火墙规则…"));
+        }
+        rows
+    }
+
+    fn render_network_services_section(&self) -> impl IntoElement {
+        let mut rows = div().w_full().flex().flex_wrap().gap_2();
+        if let Some(body) = &self.network_services {
+            for service in &body.services {
+                rows = rows.child(network_service_card(service));
+            }
+        }
+        if let Some(error) = &self.network_services_error {
+            rows = rows.child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(0x8d3b29))
+                    .child(error.clone()),
+            );
+        }
+        if self.network_services_loading {
+            rows = rows.child(div().text_sm().child("正在读取网络服务…"));
+        }
+        rows
+    }
+
+    fn render_network_candidate_section(&self) -> impl IntoElement {
+        let mut panel = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p(px(12.))
+            .border_1()
+            .border_color(rgb(shell::BORDER))
+            .bg(rgb(shell::PANEL))
+            .child(div().text_sm().text_color(rgb(shell::MUTED)).child(
+                "候选配置只允许 .network 文件；应用后必须在 120 秒内确认，否则系统自动恢复旧配置。\
+                         承载管理会话、默认路由或 loopback 的接口会被拒绝。",
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(self.candidate_name_field.clone())
+                    .child(self.candidate_match_field.clone())
+                    .child(row_button(
+                        "network-candidate-dhcp".to_owned(),
+                        format!("DHCP：{}", if self.candidate_dhcp { "开" } else { "关" }),
+                        RowActionKind::NetworkCandidateToggleDhcp,
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(self.candidate_address_field.clone())
+                    .child(self.candidate_gateway_field.clone())
+                    .child(self.candidate_dns_field.clone()),
+            )
+            .child(div().flex().flex_wrap().gap_2().child(row_button(
+                "network-candidate-preview".to_owned(),
+                "预览候选".to_owned(),
+                RowActionKind::NetworkCandidatePreview,
+            )));
+        if let Some(note) = &self.candidate_note {
+            panel = panel.child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(0x216047))
+                    .child(note.clone()),
+            );
+        }
+        if let Some(error) = &self.candidate_error {
+            panel = panel.child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(0x8d3b29))
+                    .child(error.clone()),
+            );
+        }
+        if self.candidate_loading {
+            panel = panel.child(div().text_sm().child("正在处理候选配置…"));
+        }
+        if let Some(preview) = &self.candidate_preview {
+            let mut card = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .p(px(12.))
+                .border_1()
+                .border_color(rgb(shell::BORDER))
+                .bg(gpui::white())
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .child(format!("预览：{}", preview.name)),
+                )
+                .child(div().text_sm().text_color(rgb(shell::MUTED)).child(format!(
+                    "接口 {} · 地址 {} · DHCP {}",
+                    preview.match_names.join(", "),
+                    if preview.addresses.is_empty() {
+                        "无".to_owned()
+                    } else {
+                        preview.addresses.join(", ")
+                    },
+                    if preview.dhcp { "开" } else { "关" }
+                )));
+            if let Some(reason) = &preview.blocked_reason {
+                card = card.child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(0x8d3b29))
+                        .child(format!("禁止应用：{reason}")),
+                );
+            }
+            for warning in &preview.warnings {
+                card = card.child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(0x8a6a1f))
+                        .child(warning.clone()),
+                );
+            }
+            card = card.child(code_lines(&preview.content, 24));
+            if preview.blocked_reason.is_none() {
+                card = card.child(row_button(
+                    "network-candidate-apply".to_owned(),
+                    format!("确认应用 {}", preview.name),
+                    RowActionKind::NetworkCandidateApply,
+                ));
+            }
+            panel = panel.child(card);
+        }
+        if let Some(pending) = &self.network_pending {
+            let remaining = (pending.rollback_at - platform::unix_now()).max(0);
+            panel = panel.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .p(px(12.))
+                    .border_1()
+                    .border_color(rgb(0x8a6a1f))
+                    .bg(rgb(0xfff7e0))
+                    .child(div().text_size(px(13.)).child(format!(
+                        "事务 {} · {} · 自动回滚剩余约 {} 秒",
+                        pending.transaction_id, pending.name, remaining
+                    )))
+                    .child(
+                        div()
+                            .text_sm()
+                            .child("确认前请用另一个浏览器标签或 SSH 验证网络仍然可用。"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(row_button(
+                                "network-candidate-confirm".to_owned(),
+                                "确认连接正常".to_owned(),
+                                RowActionKind::NetworkCandidateConfirm,
+                            ))
+                            .child(row_button(
+                                "network-candidate-rollback".to_owned(),
+                                "立即回滚".to_owned(),
+                                RowActionKind::NetworkCandidateRollback,
+                            ))
+                            .child(row_button(
+                                "network-transaction-refresh".to_owned(),
+                                "刷新事务状态".to_owned(),
+                                RowActionKind::NetworkTransactionRefresh,
+                            )),
+                    ),
+            );
+        }
+        panel
     }
 
     fn files_selected_entry(&self) -> Option<&FileEntry> {

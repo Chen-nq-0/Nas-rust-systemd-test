@@ -6,12 +6,16 @@ publish.workspace = true
 
 [dependencies]
 nas-protocol.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "signal", "time"] }
 tracing.workspace = true
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 
 nas-storage.workspace = true
+nas-network.workspace = true
 
 nas-shares.workspace = true
 nas-users.workspace = true

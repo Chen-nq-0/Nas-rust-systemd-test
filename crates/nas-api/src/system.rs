@@ -146,6 +146,7 @@ pub(crate) fn map_privd_error(code: PrivdErrorCode, message: String) -> ApiError
             ApiError::Validation(message)
         }
         PrivdErrorCode::UserNotFound | PrivdErrorCode::UnitNotFound => ApiError::NotFound,
+        PrivdErrorCode::TransactionNotFound => ApiError::NetworkTransactionNotFound,
         PrivdErrorCode::UserExists => ApiError::ConflictMessage(message),
         PrivdErrorCode::SambaUnavailable => ApiError::SambaUnavailable,
         PrivdErrorCode::ApplyUncertain => ApiError::ShareApplyPending,
