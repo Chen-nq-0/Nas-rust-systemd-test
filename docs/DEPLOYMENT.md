@@ -20,13 +20,22 @@
       本项目用 sqlx 管理迁移，**不写 `PRAGMA user_version`**；迁移状态以 `_sqlx_migrations` 记录数 +
       `shares` 等目标表是否存在为准。
 - [ ] 确认 `/data` 剩余空间足够存放备份（二进制约 13 MB、前端约 17 MB、数据库按实际大小）。
-- [ ] 确认 `/data/files` 不存在或为空（首次部署会创建，属主 `nasd:nasd`，权限 `0750`）。
+- [ ] 确认 `/data/nas` 不存在或为空（首次部署会创建，属主 `nasd:nasd`，权限 `0750`）。
 - [ ] 确认 `/data/mnt` 不存在（首次部署会创建，权限 `0755`）。
 - [ ] 确认已安装 samba（`pacman -Q samba`），`smb.service` 可用；安装脚本会校验 `smb.conf` 是否包含受控 include。
 - [ ] 记录当前监听与连接：`ss -ltnp | grep 8080`、`systemctl status nasd nas-privd`。
-- [ ] 注意监听地址的来源：unit 模板默认 `NASD_LISTEN=0.0.0.0:8080`，`EnvironmentFile=-/etc/rust-nas/nasd.env`
-      在 unit 之后加载，同名变量会覆盖模板。实际值以 `systemctl show nasd -p Environment` 与
-      `ss -ltnp` 为准，不要只看 unit 文件；局域网访问依赖 `0.0.0.0:8080`（或明确的 LAN 地址）。
+- [ ] 注意监听地址的来源，**有三个地方会写 `NASD_LISTEN`，优先级从低到高**：
+
+      | 位置 | 仓库模板值 | 说明 |
+      | --- | --- | --- |
+      | `deploy/systemd/nasd.service` 的 `Environment=` | `0.0.0.0:8080` | 仓库模板 |
+      | 现网 `/etc/systemd/system/nasd.service` 的 `Environment=` | `127.0.0.1:8080` | **可能被手工改成仅回环** |
+      | `/etc/rust-nas/nasd.env` | `0.0.0.0:8080` | `EnvironmentFile=` 最后加载，**覆盖前两者** |
+
+      **`systemctl show nasd -p Environment` 只显示 unit 内联值，不包含 env 文件的内容**，
+      因此它可能显示 `127.0.0.1:8080` 而实际监听的是 `0.0.0.0:8080`。
+      **判断实际监听必须以 `ss -ltnp | grep 8080` 为准**，或直接访问 `http://<LAN-IP>:8080` 验证。
+      局域网访问依赖 `0.0.0.0:8080`（或明确的 LAN 地址）。
 
 ## 2. 备份（root）
 
@@ -55,7 +64,7 @@ sudo deploy/install.sh
 ```
 
 脚本行为：安装 `nasd`/`nas-privd` 到 `/usr/lib/rust-nas`，覆盖 `/usr/share/rust-nas/web`，
-安装两个 unit，创建 `nasd` 用户与 `/data/files`、`/data/mnt`、`/data/shares`，已存在的 `/etc/rust-nas/*.env` 不会被覆盖；
+安装两个 unit，创建 `nasd` 用户与 `/data/nas`（数据根）、`/data/mnt`（挂载根），已存在的 `/etc/rust-nas/*.env` 不会被覆盖；
 若存在 samba，则校验 `smb.conf` 含受控 include，缺失时按模板创建（不覆盖已有配置）；
 最后执行 `systemd-analyze verify` 与 `daemon-reload`，**不启动服务**。
 
@@ -65,11 +74,11 @@ sudo deploy/install.sh
       `ReadWritePaths` 含 `/data/mnt /etc/systemd/network` 与 `-/var/lib/rust-nas/network-backup`
       `-/var/lib/rust-nas/network-transactions`。
 - [ ] 核对 `/etc/rust-nas/nasd.env` 的 `NASD_LISTEN`（局域网访问应为 `0.0.0.0:8080`）、`NASD_DB_PATH`、`NASD_WEB_DIST`、
-      `NASD_PRIVD_SOCKET`、`NASD_FILES_ROOT=/data/files`；该文件为 `0640 root:nasd`，需 root 查看。
+      `NASD_PRIVD_SOCKET`、`NASD_FILES_ROOT=/data/nas`；该文件为 `0640 root:nasd`，需 root 查看。
       `NASD_FILES_ROOT` 缺失会导致文件接口 503，`deploy/config/nasd.env.example` 已提供默认值。
       确认 unit 模板包含 `EnvironmentFile=-/etc/rust-nas/nasd.env`，否则 env 文件不会生效。
 - [ ] 核对 `/etc/rust-nas/privd.env` 的 `NAS_PRIVD_ALLOWED_UID` 等于 `id -u nasd`。
-- [ ] 核对 `/data/files` 属主与权限、`/data/mnt` 与 `/data/shares` 权限。
+- [ ] 核对 `/data/nas` 属主与权限（`nasd:nasd 0750`）、`/data/mnt` 权限（`root:root 0755`）。
 - [ ] 核对 `/etc/samba/rust-nas.conf` 存在且 `testparm -s` 通过；`smb.service` 运行中。
 
 ## 4. 启动与验证
@@ -119,7 +128,7 @@ sudo systemctl start nas-privd nasd
 
 - [ ] 数据库默认**不恢复**：旧版 `nasd` 会忽略新增的 `shares` 表，保留升级后的数据库可避免丢失会话与审计。
       只有在数据库损坏时才恢复 `$backup/nasd.sqlite3`，并明确告知会丢失升级后的会话与审计。
-- [ ] `/data/files` 与 `/data/mnt` 保留：前者是用户数据，后者是挂载根目录。
+- [ ] `/data/nas` 与 `/data/mnt` 保留：前者是用户数据，后者是挂载根目录。
       仅当 `/data/mnt` 下没有挂载时才可删除。
 - [ ] 回滚后核对 `/usr/lib/rust-nas` 摘要等于备份记录，wasm 文件名回到备份中的版本（当前线上基线为 `nas-web-c0c67dd1d703aa2d_bg.wasm`，
       以 `curl -s http://<host>:8080/ | sha256sum` 与备份 `web/index.html` 的摘要为准）。
@@ -178,11 +187,11 @@ sudo rm -f /etc/systemd/system/nasd.service /etc/systemd/system/nas-privd.servic
 sudo rm -rf /usr/lib/rust-nas /usr/share/rust-nas
 # 配置与状态默认保留，确认不再需要后再手动删除：
 # /etc/rust-nas /var/lib/rust-nas /var/backups/rust-nas
-# /data/files /data/mnt /data/shares 属于用户数据，禁止自动删除
+# /data/nas /data/mnt 属于用户数据，禁止自动删除
 ```
 
 - [ ] 卸载前备份数据库与审计；记录卸载原因。
-- [ ] 保留 `/data/files`、`/data/mnt`、`/data/shares` 与 Samba 配置，除非用户明确要求清理。
+- [ ] 保留 `/data/nas`、`/data/mnt` 与 Samba 配置，除非用户明确要求清理。
 - [ ] 若创建过网络事务，检查 `/var/lib/rust-nas/network-transactions` 中没有 `pending` 事务，
       有则先确认或回滚，再停止服务。
 
@@ -249,5 +258,5 @@ sudo rm -rf /usr/lib/rust-nas /usr/share/rust-nas
 ### 记录模板（下次部署）
 
 - [ ] 时间、提交、备份路径、二进制与 wasm sha256、`_sqlx_migrations` 记录数与目标表、验证结果、回滚状态。
-- [ ] 核对 `NASD_FILES_ROOT=/data/files`（属主 `nasd:nasd 0750`），文件接口不再返回 503。
+- [ ] 核对 `NASD_FILES_ROOT=/data/nas`（属主 `nasd:nasd 0750`），文件接口不再返回 503。
 - [ ] 更新 `docs/ROADMAP.md` 部署说明与 `docs/DECISIONS.md`（若部署方式有变化）。

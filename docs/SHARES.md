@@ -32,7 +32,7 @@ M6 尚未实现：本文先固定身份模型、特权接口与安全边界，�
 | `SambaStatus` | 无 | `systemctl show smb.service` 只读 |
 
 `ShareSpec`：`name`（`[A-Za-z0-9._-]{1,32}`，不得为 `global`/`homes`/`printers`）、
-`path`（必须位于允许根 `/data/files` 或 `/data/shares` 之下）、`read_only`、`valid_users`、
+`path`（必须位于允许根 `/data/nas` 之下）、`read_only`、`valid_users`、
 `valid_groups`、`create_mask`、`browseable`。
 
 配置写入流程：读取现状 → 生成候选 `rust-nas.conf` → 备份原文件 → `testparm -s` 校验 →
@@ -83,7 +83,7 @@ M6 尚未实现：本文先固定身份模型、特权接口与安全边界，�
 
 ### 步骤 1：领域模型与校验（无特权）
 
-- 新增 `crates/nas-shares`：`ShareSpec`、共享名校验、允许根校验（`/data/files`、`/data/shares`）、
+- 新增 `crates/nas-shares`：`ShareSpec`、共享名校验、允许根校验（`/data/nas`）、
   `rust-nas.conf` 模板渲染、`testparm` 输出解析。
 - 新增 `crates/nas-users`：Linux 用户名/组名校验、保留名单（`root`、`nobody`、`nasd`、`nas-privd`）、
   UID 范围策略。
@@ -121,7 +121,7 @@ M6 尚未实现：本文先固定身份模型、特权接口与安全边界，�
 ### 步骤 6：安装与配置
 
 - `deploy/install.sh`：创建 `/etc/samba/rust-nas.conf`（初始为空模板）、在 `smb.conf` 末尾追加
-  `include = /etc/samba/rust-nas.conf`（先备份原文件，已存在则不重复追加）；创建 `/data/shares`。
+  `include = /etc/samba/rust-nas.conf`（先备份原文件，已存在则不重复追加）；共享目录位于 `/data/nas` 之下。
 - unit：`nasd.service` 增加 `After=smb.service`（`Wants` 可选），Samba 故障不阻塞面板启动。
 - 文档：部署与回滚步骤写入 `docs/DEPLOYMENT.md`。
 
