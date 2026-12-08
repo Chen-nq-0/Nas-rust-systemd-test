@@ -185,7 +185,7 @@ M8、M9 不变。
 
 ## M8：网络中心
 
-2026-12-08 完成设计（[设计](NETWORK.md)）。按只读展示 → 候选预览 → 受控应用与自动回滚的顺序推进，正式服务不参与验收。
+2026-12-08 完成设计（[设计](NETWORK.md)），并完成只读展示块：nas-network、`GET /api/v1/network/overview` 与网络页，字段与 sysfs/`ip -j`/resolv.conf 核对通过。候选预览、nftables、网络服务与受控回滚待继续。
 
 任务：
 

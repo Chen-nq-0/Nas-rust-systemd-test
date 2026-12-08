@@ -73,6 +73,10 @@ M8 按「先只读、再候选配置、最后受控变更」推进；任何网�
 
 ## 7. 实施分步
 
+**进度（2026-12-08）：** 第 1、2 步已完成——`nas-network` 只读模型、`GET /api/v1/network/overview`、
+网络页（网卡/地址/路由/DNS）；与 sysfs、`ip -j`、resolv.conf 逐项核对通过。其余步骤待继续。
+
+
 1. `nas-network` 只读模型与 `ip -j` 适配 + 单测；API `GET /network/overview`。
 2. 网络页只读界面（网卡/地址/路由/DNS）。
 3. networkd 配置读取与候选预览（不落盘）。
