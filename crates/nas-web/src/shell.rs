@@ -211,13 +211,14 @@ pub(super) fn layout(
                         .map(|action| div().ml_auto().flex().items_center().gap_2().child(action)),
                 ),
         )
-        // 内容占满可用宽度，内部再限 1200 并居中，避免右侧大片空白。
+        // 内容自适应宽度：外层占满剩余空间，内层限 1240 且 mx_auto 居中，
+        // 两侧留白对称，卡片延伸到接近窗口右边。
         .child(
             div()
-                .w_full()
-                .flex()
-                .justify_center()
-                .child(div().w_full().max_w(px(1200.)).child(page)),
+                .flex_grow(1.0)
+                .min_w(px(0.))
+                .overflow_hidden()
+                .child(div().w_full().max_w(px(1240.)).mx_auto().child(page)),
         );
     let p = theme::v3();
     div()

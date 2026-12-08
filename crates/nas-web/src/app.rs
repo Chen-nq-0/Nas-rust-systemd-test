@@ -4615,6 +4615,27 @@ impl Prototype {
         best
     }
 
+    /// 该磁盘已挂载分区的（已用, 总量）合计，用于使用率行右侧的绝对值。
+    fn disk_used_total(&self, disk: &DiskInfo) -> Option<(u64, u64)> {
+        let mounts = self.storage_capacity.as_ref()?;
+        let matched = mounts.iter().filter(|m| {
+            disk.partitions.iter().any(|part| {
+                m.source == part.name
+                    || m.source == format!("/dev/{}", part.name)
+                    || m.mount_point == part.mount_point.clone().unwrap_or_default()
+            })
+        });
+        let mut used = 0u64;
+        let mut total = 0u64;
+        let mut any = false;
+        for mount in matched {
+            any = true;
+            used = used.saturating_add(mount.used_bytes);
+            total = total.saturating_add(mount.total_bytes);
+        }
+        any.then_some((used, total))
+    }
+
     fn storage_query_smart(&mut self, device: String, cx: &mut Context<Self>) {
         if self.storage_smart_loading.is_some() {
             return;
@@ -5024,34 +5045,49 @@ impl Prototype {
                             }),
                     )
                 })
-                // 使用率进度条：取该盘已挂载分区里最大的占用率。
+                // 使用率行（用户指定结构）：
+                //   使用率 [████░░░░] 7%   31.8 / 447.1 GiB
                 .when_some(self.disk_usage_percent(disk), |card, percent| {
+                    let used_total = self
+                        .disk_used_total(disk)
+                        .map(|(used, total)| {
+                            format!("{} / {}", Self::format_size(used), Self::format_size(total))
+                        })
+                        .unwrap_or_default();
+                    let tone = neon::capacity_tone(percent);
                     card.child(
                         div()
                             .w_full()
                             .flex()
-                            .flex_col()
-                            .gap_2()
+                            .items_center()
+                            .gap(px(10.))
                             .child(
                                 div()
-                                    .w_full()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(
-                                        div()
-                                            .text_size(px(theme::V3_FS_12))
-                                            .text_color(rgb(p.t3))
-                                            .child("使用率"),
-                                    )
-                                    .child(neon::pill(
-                                        format!("{percent:.0}%"),
-                                        neon::capacity_tone(percent),
-                                    )),
+                                    .flex_none()
+                                    .text_size(px(theme::V3_FS_12))
+                                    .text_color(rgb(p.t3))
+                                    .child("使用率"),
                             )
-                            .child(neon::capacity_bar(percent, neon::capacity_tone(percent))),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(80.))
+                                    .child(neon::capacity_bar(percent, tone)),
+                            )
+                            .child(neon::pill(format!("{percent:.0}%"), tone))
+                            .when(!used_total.is_empty(), |row| {
+                                row.child(neon::mono(used_total, theme::V3_FS_12, p.t3))
+                            }),
                     )
-                });
+                })
+                // 分区区与上方信息用一条细分隔线隔开（用户结构里的 ────）。
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(1.))
+                        .bg(rgb(p.hair))
+                        .my(px(theme::V3_SPACE_2)),
+                );
             if disk.partitions.is_empty() {
                 card = card.child(
                     div()
@@ -5066,8 +5102,9 @@ impl Prototype {
                     .clone()
                     .unwrap_or_else(|| "未识别文件系统".to_owned());
                 let uuid = part.uuid.clone().unwrap_or_else(|| "无 UUID".to_owned());
-                // 严格两行：第一行只放「分区名 · 容量」；
-                // 第二行放「fs · UUID · 挂载点 · 状态」，小字次要色，扫读快。
+                // 严格两行（用户指定结构）：
+                //   分区 sda1                      <- 第一行，主色
+                //   48.0 MiB · vfat · UUID · /     <- 第二行，小字次要色
                 let mount_label = part
                     .mount_point
                     .clone()
@@ -5083,28 +5120,23 @@ impl Prototype {
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap(px(3.))
+                    .gap_1()
                     .py(px(theme::V3_SPACE_2))
+                    .child(div().flex().items_center().gap_2().child(neon::mono(
+                        format!("分区 {}", part.name),
+                        theme::V3_FS_13,
+                        p.t1,
+                    )))
                     .child(
                         div()
-                            .text_size(px(theme::V3_FS_13))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(rgb(p.t1))
-                            .child(format!(
-                                "分区 {} · {}",
-                                part.name,
-                                Self::format_size(part.size_bytes)
-                            )),
-                    )
-                    .child(
-                        div()
-                            .w_full()
                             .flex()
                             .flex_wrap()
                             .items_center()
                             .gap(px(6.))
-                            .text_size(px(theme::V3_FS_12))
+                            .text_size(px(theme::V3_FS_11))
                             .text_color(rgb(p.t3))
+                            .child(Self::format_size(part.size_bytes))
+                            .child("·")
                             .child(filesystem.clone())
                             .child("·")
                             .child(uuid.clone())
