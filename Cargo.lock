@@ -3049,6 +3049,7 @@ dependencies = [
  "tokio-stream",
  "tower",
  "tracing",
+ "unicode-script",
  "utoipa",
 ]
 

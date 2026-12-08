@@ -32,6 +32,7 @@ thiserror = "2.0.21"
 tokio = "1.54.1"
 tokio-stream = { version = "0.1.19", features = ["sync"] }
 tracing = "0.1.44"
+unicode-script = "0.5.9"
 utoipa = "5.5.0"
 
 [patch.crates-io]

@@ -649,9 +649,16 @@ mod tests {
     #[tokio::test]
     async fn bootstrap_validates_username_and_password() -> Result<(), Box<dyn std::error::Error>> {
         let (app, _database) = app().await?;
+        let long_username = "汉".repeat(33);
         for (username, password) in [
             ("ab", ADMIN_PASSWORD),
-            ("管理员", ADMIN_PASSWORD),
+            ("李", ADMIN_PASSWORD),
+            ("_管理员", ADMIN_PASSWORD),
+            ("张 三", ADMIN_PASSWORD),
+            ("张\u{200b}三", ADMIN_PASSWORD),
+            ("管理员🙂", ADMIN_PASSWORD),
+            ("李/小龙", ADMIN_PASSWORD),
+            (long_username.as_str(), ADMIN_PASSWORD),
             ("admin", ""),
             ("admin", "          "),
         ] {
@@ -722,6 +729,41 @@ mod tests {
             .header(header::COOKIE, cookie)
             .body(Body::from(body.to_string()))
             .expect("测试请求应可构造")
+    }
+
+    #[tokio::test]
+    async fn chinese_usernames_work_for_web_accounts() -> Result<(), Box<dyn std::error::Error>> {
+        let (app, _database) = app().await?;
+        let response = send(&app, bootstrap_request(" 张三 ", ADMIN_PASSWORD)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let response = send(&app, login_request("张三", ADMIN_PASSWORD)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let admin_cookie = session_cookie(&response);
+        let admin: SessionResponse =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await?)?;
+        assert_eq!(admin.user.username, "张三");
+        assert_eq!(admin.user.role, UserRole::Admin);
+
+        let request = authed_json_request(
+            Method::POST,
+            USERS_PATH,
+            &admin_cookie,
+            json!({"username": "李四", "password": ADMIN_PASSWORD, "role": "user"}),
+        );
+        let response = send(&app, request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let user: UserSummary =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await?)?;
+        assert_eq!(user.username, "李四");
+        assert_eq!(user.role, UserRole::User);
+
+        let response = send(&app, login_request("李四", ADMIN_PASSWORD)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let session: SessionResponse =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await?)?;
+        assert_eq!(session.user, user);
+        Ok(())
     }
 
     #[tokio::test]

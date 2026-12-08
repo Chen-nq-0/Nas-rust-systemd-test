@@ -62,6 +62,8 @@ pub struct AuthStatusResponse {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct BootstrapRequest {
+    /// Web 用户名以汉字、英文字母或数字开头，后续也可使用 `.`、`-`、`_`。
+    /// 含汉字时允许 2 到 32 个字符，纯 ASCII 时允许 3 到 32 个字符。
     pub username: String,
     pub password: String,
 }
@@ -121,6 +123,8 @@ pub struct SessionResponse {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct CreateUserRequest {
+    /// Web 用户名以汉字、英文字母或数字开头，后续也可使用 `.`、`-`、`_`。
+    /// 含汉字时允许 2 到 32 个字符，纯 ASCII 时允许 3 到 32 个字符。
     pub username: String,
     pub password: String,
     pub role: UserRole,
