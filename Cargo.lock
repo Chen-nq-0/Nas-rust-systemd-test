@@ -3110,6 +3110,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nas-shares"
+version = "0.1.0"
+dependencies = [
+ "nas-protocol",
+ "nas-users",
+]
+
+[[package]]
 name = "nas-storage"
 version = "0.1.0"
 dependencies = [
@@ -3118,6 +3126,10 @@ dependencies = [
  "thiserror",
  "tokio",
 ]
+
+[[package]]
+name = "nas-users"
+version = "0.1.0"
 
 [[package]]
 name = "nas-web"

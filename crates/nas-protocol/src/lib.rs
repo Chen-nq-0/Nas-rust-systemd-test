@@ -435,6 +435,19 @@ pub struct MountResponse {
     pub filesystem: String,
 }
 
+/// 一个 Samba 共享的受控配置。字段都经过校验后才会写入 smb.conf。
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ShareSpec {
+    pub name: String,
+    pub path: String,
+    pub read_only: bool,
+    pub valid_users: Vec<String>,
+    pub valid_groups: Vec<String>,
+    pub create_mask: String,
+    pub browseable: bool,
+}
+
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SystemMetricsResponse {
