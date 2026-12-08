@@ -2,17 +2,40 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::SmartHealth;
+
 pub const PRIVD_MAX_FRAME: usize = 64 * 1024;
 pub const DEFAULT_PRIVD_SOCKET: &str = "/run/rust-nas/nas-privd.sock";
+
+/// 受控挂载只允许落在固定目录下，避免任意路径挂载。
+pub const MOUNT_ROOT: &str = "/data/mnt";
+/// 允许通过特权助手挂载的文件系统类型。
+pub const ALLOWED_FILESYSTEMS: [&str; 5] = ["xfs", "ext4", "btrfs", "vfat", "exfat"];
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PrivdRequest {
     Ping,
-    ServiceStatus { unit: String },
+    ServiceStatus {
+        unit: String,
+    },
+    /// 读取单块磁盘的 SMART 健康摘要。
+    Smart {
+        device: String,
+    },
+    /// 把块设备挂载到 `MOUNT_ROOT` 下的受控挂载点。
+    Mount {
+        device: String,
+        mount_point: String,
+        filesystem: String,
+    },
+    /// 卸载 `MOUNT_ROOT` 下的受控挂载点。
+    Unmount {
+        mount_point: String,
+    },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PrivdResponse {
     Pong {
@@ -23,6 +46,17 @@ pub enum PrivdResponse {
         active_state: String,
         sub_state: String,
         unit_file_state: String,
+    },
+    Smart {
+        health: SmartHealth,
+    },
+    Mounted {
+        device: String,
+        mount_point: String,
+        filesystem: String,
+    },
+    Unmounted {
+        mount_point: String,
     },
     Error {
         code: PrivdErrorCode,
@@ -37,6 +71,44 @@ pub enum PrivdErrorCode {
     Unauthorized,
     UnitNotFound,
     SystemdUnavailable,
+    DeviceNotFound,
+    SmartFailed,
+    MountFailed,
+    NotMounted,
+}
+
+/// 只接受普通块设备名（含分区），禁止斜杠、空白和大写。
+pub fn valid_device_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 32
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+}
+
+/// 挂载点名称：小写字母、数字、连字符和下划线，且不以连字符开头。
+pub fn valid_mount_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 32
+        && !name.starts_with('-')
+        && name.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
+        })
+}
+
+/// 挂载点必须是 `MOUNT_ROOT/<name>` 的规范形式，不接受 `..`、空名和尾随斜杠。
+pub fn valid_mount_point(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix(MOUNT_ROOT) else {
+        return false;
+    };
+    let Some(name) = rest.strip_prefix('/') else {
+        return false;
+    };
+    valid_mount_name(name)
+}
+
+pub fn valid_filesystem(filesystem: &str) -> bool {
+    ALLOWED_FILESYSTEMS.contains(&filesystem)
 }
 
 /// 只接受普通 systemd unit 名称，禁止以连字符开头或包含空白。

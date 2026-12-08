@@ -83,7 +83,10 @@ async fn read_service_status(socket: &Path, unit: &str) -> Result<ServiceStatusR
             tracing::warn!(unit, ?code, message, "特权助手返回错误");
             Err(ApiError::PrivdUnavailable)
         }
-        PrivdResponse::Pong { .. } => {
+        PrivdResponse::Pong { .. }
+        | PrivdResponse::Smart { .. }
+        | PrivdResponse::Mounted { .. }
+        | PrivdResponse::Unmounted { .. } => {
             tracing::warn!(unit, "特权助手返回了不匹配的响应");
             Err(ApiError::PrivdUnavailable)
         }
@@ -139,7 +142,7 @@ impl ServiceMonitor {
     }
 }
 
-async fn query(socket: &Path, request: &PrivdRequest) -> Result<PrivdResponse, String> {
+pub(crate) async fn query(socket: &Path, request: &PrivdRequest) -> Result<PrivdResponse, String> {
     tokio::time::timeout(PRIVD_TIMEOUT, async {
         let mut stream = UnixStream::connect(socket)
             .await

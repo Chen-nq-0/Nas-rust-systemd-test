@@ -13,6 +13,7 @@ mod http;
 mod jobs;
 mod metrics;
 mod routing;
+pub(crate) mod storage_api;
 
 use std::cell::RefCell;
 

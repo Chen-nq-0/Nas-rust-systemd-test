@@ -8,8 +8,8 @@ use tokio::{process::Command, time::timeout};
 
 use nas_protocol::SmartHealth;
 
-const SMARTCTL: &str = "/usr/bin/smartctl";
-const TIMEOUT: Duration = Duration::from_secs(10);
+const DEFAULT_SMARTCTL: &str = "/usr/bin/smartctl";
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Error)]
 pub enum SmartError {
@@ -23,23 +23,63 @@ pub enum SmartError {
     Parse,
 }
 
-pub(crate) async fn read(device: &str) -> Result<SmartHealth, SmartError> {
-    if !crate::valid_device(device) {
-        return Err(SmartError::InvalidDevice);
+/// smartctl 调用参数。可执行文件与超时都由调用方固定，便于测试和部署核对。
+#[derive(Clone, Debug)]
+pub struct Smartctl {
+    executable: PathBuf,
+    timeout: Duration,
+}
+
+impl Default for Smartctl {
+    fn default() -> Self {
+        Self {
+            executable: PathBuf::from(DEFAULT_SMARTCTL),
+            timeout: DEFAULT_TIMEOUT,
+        }
     }
-    let path = PathBuf::from(format!("/dev/{device}"));
-    let output = timeout(
-        TIMEOUT,
-        Command::new(SMARTCTL)
-            .args(["-j", "-H", "-i", "-A"])
-            .arg(&path)
-            .output(),
-    )
-    .await
-    .map_err(|_| SmartError::Timeout)?
-    .map_err(SmartError::Spawn)?;
-    let value: Value = serde_json::from_slice(&output.stdout).map_err(|_| SmartError::Parse)?;
-    Ok(extract(device, &value, output.status.success()))
+}
+
+impl Smartctl {
+    pub fn new(executable: impl Into<PathBuf>, timeout: Duration) -> Self {
+        Self {
+            executable: executable.into(),
+            timeout,
+        }
+    }
+
+    pub fn executable(&self) -> &std::path::Path {
+        &self.executable
+    }
+
+    pub fn timeout(&self) -> Duration {
+        self.timeout
+    }
+
+    /// 读取单块设备的健康摘要。超时会杀掉 smartctl 子进程。
+    pub async fn read(&self, device: &str) -> Result<SmartHealth, SmartError> {
+        if !crate::valid_device(device) {
+            return Err(SmartError::InvalidDevice);
+        }
+        let path = PathBuf::from("/dev").join(device);
+        let output = timeout(
+            self.timeout,
+            Command::new(&self.executable)
+                .args(["-j", "-H", "-i", "-A"])
+                .arg(&path)
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .map_err(|_| SmartError::Timeout)?
+        .map_err(SmartError::Spawn)?;
+        parse(device, &output.stdout, output.status.success())
+    }
+}
+
+/// 解析 smartctl 的 JSON 输出。`success` 表示进程退出码是否为零。
+pub fn parse(device: &str, body: &[u8], success: bool) -> Result<SmartHealth, SmartError> {
+    let value: Value = serde_json::from_slice(body).map_err(|_| SmartError::Parse)?;
+    Ok(extract(device, &value, success))
 }
 
 fn extract(device: &str, value: &Value, success: bool) -> SmartHealth {
@@ -129,5 +169,32 @@ mod tests {
         for bad in ["../etc/passwd", "sda ", "SDA", "sda1/../sdb", ""] {
             assert!(!crate::valid_device(bad), "{bad}");
         }
+    }
+
+    #[tokio::test]
+    async fn slow_smartctl_is_killed_and_reports_timeout() {
+        let dir = std::env::temp_dir().join(format!("nas-smart-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("目录");
+        let script = dir.join("slow-smartctl");
+        std::fs::write(&script, "#!/bin/sh\nsleep 30\n").expect("脚本");
+        let mut permissions = std::fs::metadata(&script).expect("元数据").permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o700);
+        std::fs::set_permissions(&script, permissions).expect("权限");
+
+        let smartctl = Smartctl::new(&script, Duration::from_millis(200));
+        let started = std::time::Instant::now();
+        let error = smartctl.read("sda").await.expect_err("应超时");
+        assert!(matches!(error, SmartError::Timeout), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        std::fs::remove_dir_all(&dir).expect("清理");
+    }
+
+    #[tokio::test]
+    async fn invalid_device_is_rejected_before_spawning() {
+        let smartctl = Smartctl::new("/nonexistent", Duration::from_millis(50));
+        assert!(matches!(
+            smartctl.read("../etc/shadow").await,
+            Err(SmartError::InvalidDevice)
+        ));
     }
 }

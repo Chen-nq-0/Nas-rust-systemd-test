@@ -19,6 +19,7 @@ pub const EVENTS_PATH: &str = "/api/v1/events";
 pub const JOB_KIND_DATABASE_OPTIMIZE: &str = "database.optimize";
 pub const SYSTEM_SERVICES_PATH: &str = "/api/v1/system/services";
 pub const STORAGE_DISKS_PATH: &str = "/api/v1/storage/disks";
+pub const STORAGE_MOUNTS_PATH: &str = "/api/v1/storage/mounts";
 pub const FILES_PATH: &str = "/api/v1/files";
 pub const FILE_UPLOADS_PATH: &str = "/api/v1/files/uploads";
 pub const FILE_TRASH_PATH: &str = "/api/v1/files/trash";
@@ -409,6 +410,27 @@ pub struct SmartHealth {
     pub reallocated_sectors: Option<u64>,
     pub percentage_used: Option<f64>,
     pub message: Option<String>,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct MountRequest {
+    /// 块设备名，例如 `sdb1`。
+    pub device: String,
+    /// 受控挂载点，例如 `/data/mnt/data2`。
+    pub mount_point: String,
+    /// 文件系统类型，必须在允许列表内。
+    pub filesystem: String,
+    /// 二次确认：必须与 `mount_point` 完全一致。
+    pub confirm: String,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct MountResponse {
+    pub device: String,
+    pub mount_point: String,
+    pub filesystem: String,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]

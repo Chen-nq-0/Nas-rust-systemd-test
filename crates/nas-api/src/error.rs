@@ -16,8 +16,12 @@ pub(crate) enum ApiError {
     Unauthorized(&'static str),
     Forbidden(&'static str),
     Conflict(&'static str),
+    /// 带具体原因的冲突（例如挂载失败详情），用于存储操作。
+    ConflictMessage(String),
     Validation(String),
-    RateLimited { retry_after_seconds: u64 },
+    RateLimited {
+        retry_after_seconds: u64,
+    },
     Internal,
 }
 
@@ -80,6 +84,7 @@ impl IntoResponse for ApiError {
                 ErrorCode::Conflict,
                 message.to_owned(),
             ),
+            Self::ConflictMessage(message) => (StatusCode::CONFLICT, ErrorCode::Conflict, message),
             Self::Validation(message) => (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 ErrorCode::Validation,

@@ -19,6 +19,7 @@ pub struct Sysfs {
     block: std::path::PathBuf,
     mountinfo: std::path::PathBuf,
     by_uuid: std::path::PathBuf,
+    udev_data: std::path::PathBuf,
 }
 
 impl Default for Sysfs {
@@ -27,6 +28,7 @@ impl Default for Sysfs {
             block: "/sys/block".into(),
             mountinfo: "/proc/self/mountinfo".into(),
             by_uuid: "/dev/disk/by-uuid".into(),
+            udev_data: "/run/udev/data".into(),
         }
     }
 }
@@ -41,7 +43,14 @@ impl Sysfs {
             block: block.into(),
             mountinfo: mountinfo.into(),
             by_uuid: by_uuid.into(),
+            udev_data: "/run/udev/data".into(),
         }
+    }
+
+    /// 指定 udev 数据库目录，测试与容器环境可以替换。
+    pub fn with_udev_data(mut self, path: impl Into<std::path::PathBuf>) -> Self {
+        self.udev_data = path.into();
+        self
     }
 }
 
@@ -72,11 +81,18 @@ pub fn disks(sysfs: &Sysfs) -> Result<Vec<DiskInfo>, StorageError> {
                     continue;
                 };
                 let key = format!("/dev/{part}");
+                // 生产部署中 nasd 使用 PrivateDevices=yes，看不到 /dev/disk/by-uuid，
+                // 因此优先从 udev 数据库读取文件系统与 UUID，再用挂载表和符号链接兜底。
+                let (udev_uuid, udev_filesystem) =
+                    udev_properties(sysfs, &child.path().join("dev"));
                 partitions.push(PartitionInfo {
                     name: part,
                     size_bytes: part_size.saturating_mul(512),
-                    filesystem: mounts.get(&key).and_then(|(_, fs)| fs.clone()),
-                    uuid: uuids.get(&key).cloned(),
+                    filesystem: mounts
+                        .get(&key)
+                        .and_then(|(_, fs)| fs.clone())
+                        .or(udev_filesystem),
+                    uuid: udev_uuid.or_else(|| uuids.get(&key).cloned()),
                     mount_point: mounts.get(&key).and_then(|(mount, _)| mount.clone()),
                 });
             }
@@ -98,11 +114,7 @@ pub fn disks(sysfs: &Sysfs) -> Result<Vec<DiskInfo>, StorageError> {
 
 /// 校验设备名只含小写字母与数字，避免把用户输入拼成其他路径。
 pub fn valid_device(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 32
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+    nas_protocol::privd::valid_device_name(name)
 }
 
 fn skip(name: &str) -> bool {
@@ -116,6 +128,26 @@ fn read_u64(path: &Path) -> io::Result<u64> {
         .trim()
         .parse()
         .map_err(|_| io::Error::other("字段不是数字"))
+}
+
+/// 从 udev 数据库（`/run/udev/data/b<major>:<minor>`）读取 UUID 与文件系统。
+fn udev_properties(sysfs: &Sysfs, dev_file: &Path) -> (Option<String>, Option<String>) {
+    let Some(id) = read_trim(dev_file) else {
+        return (None, None);
+    };
+    let Ok(data) = fs::read_to_string(sysfs.udev_data.join(format!("b{id}"))) else {
+        return (None, None);
+    };
+    let mut uuid = None;
+    let mut filesystem = None;
+    for line in data.lines() {
+        if let Some(value) = line.strip_prefix("E:ID_FS_UUID=") {
+            uuid = Some(value.to_owned());
+        } else if let Some(value) = line.strip_prefix("E:ID_FS_TYPE=") {
+            filesystem = Some(value.to_owned());
+        }
+    }
+    (uuid, filesystem)
 }
 
 fn read_trim(path: &Path) -> Option<String> {
@@ -171,11 +203,12 @@ fn read_uuids(path: &Path) -> BTreeMap<String, String> {
     uuids
 }
 
+pub use smart::parse as parse_smart;
 /// 读取单块设备的 SMART 健康摘要；`smartctl` 不存在或设备不支持时返回错误。
-pub use smart::SmartError;
+pub use smart::{SmartError, Smartctl};
 
 pub async fn smart(device: &str) -> Result<SmartHealth, smart::SmartError> {
-    smart::read(device).await
+    Smartctl::default().read(device).await
 }
 
 #[cfg(test)]
@@ -213,5 +246,30 @@ mod tests {
         for name in ["sda", "nvme0n1"] {
             assert!(!skip(name), "{name}");
         }
+    }
+
+    #[test]
+    fn udev_database_supplies_uuid_and_filesystem_for_unmounted_partitions() {
+        let dir = std::env::temp_dir().join(format!("nas-storage-udev-{}", std::process::id()));
+        let udev = dir.join("udev");
+        std::fs::create_dir_all(&udev).expect("目录");
+        std::fs::write(
+            udev.join("b8:17"),
+            "E:ID_FS_UUID=5f4b-4276\nE:ID_FS_TYPE=xfs\n",
+        )
+        .expect("写文件");
+        let sysfs = Sysfs::new(
+            dir.join("block"),
+            dir.join("mountinfo"),
+            dir.join("by-uuid"),
+        )
+        .with_udev_data(&udev);
+        let dev_file = dir.join("dev");
+        std::fs::write(&dev_file, "8:17\n").expect("写文件");
+        assert_eq!(
+            udev_properties(&sysfs, &dev_file),
+            (Some("5f4b-4276".to_owned()), Some("xfs".to_owned()))
+        );
+        std::fs::remove_dir_all(&dir).expect("清理");
     }
 }

@@ -65,6 +65,7 @@ struct ApiState {
     trusted_proxies: Vec<ipnet::IpNet>,
     files: files::FileService,
     storage: Arc<nas_storage::Sysfs>,
+    smartctl: Arc<nas_storage::Smartctl>,
     metrics: Arc<metrics::MetricsSource>,
     service_monitor: Arc<system::ServiceMonitor>,
     monitoring: MonitoringOptions,
@@ -138,13 +139,40 @@ impl Default for MonitoringOptions {
     }
 }
 
+/// 存储相关的可注入依赖；默认指向本机 sysfs 与固定 smartctl 路径。
+#[derive(Clone, Debug, Default)]
+pub struct StorageOptions {
+    pub sysfs: nas_storage::Sysfs,
+    pub smartctl: nas_storage::Smartctl,
+}
+
 pub fn router_with_monitoring(
+    version: &'static str,
+    database: SqlitePool,
+    privd_socket: Option<PathBuf>,
+    trusted_proxies: Vec<ipnet::IpNet>,
+    monitoring: MonitoringOptions,
+    files_root: Option<Root>,
+) -> Router {
+    router_with_options(
+        version,
+        database,
+        privd_socket,
+        trusted_proxies,
+        monitoring,
+        files_root,
+        StorageOptions::default(),
+    )
+}
+
+pub fn router_with_options(
     version: &'static str,
     database: SqlitePool,
     privd_socket: Option<PathBuf>,
     trusted_proxies: Vec<ipnet::IpNet>,
     mut monitoring: MonitoringOptions,
     files_root: Option<Root>,
+    storage: StorageOptions,
 ) -> Router {
     monitoring.interval = monitoring
         .interval
@@ -157,7 +185,8 @@ pub fn router_with_monitoring(
         privd_socket,
         trusted_proxies,
         files: files::FileService::new(files_root),
-        storage: Arc::new(nas_storage::Sysfs::default()),
+        storage: Arc::new(storage.sysfs),
+        smartctl: Arc::new(storage.smartctl),
         metrics: Arc::new(metrics::MetricsSource::default()),
         service_monitor: Arc::new(system::ServiceMonitor::default()),
         monitoring,
@@ -203,6 +232,10 @@ pub fn router_with_monitoring(
         .route("/users/{id}", patch(users::update).delete(users::delete))
         .route("/storage/disks", get(storage::disks))
         .route("/storage/disks/{name}/smart", get(storage::smart))
+        .route(
+            "/storage/mounts",
+            post(storage::mount).delete(storage::unmount),
+        )
         .route("/system/metrics", get(metrics::current))
         .route("/system/metrics/events", get(metrics::events))
         .route("/system/services/{unit}", get(system::service_status))
@@ -328,6 +361,8 @@ async fn health(State(state): State<ApiState>) -> Result<Json<HealthResponse>, A
         metrics::current,
         storage::disks,
         storage::smart,
+        storage::mount,
+        storage::unmount,
         metrics::events,
         system::service_status,
     ),
@@ -360,6 +395,8 @@ async fn health(State(state): State<ApiState>) -> Result<Json<HealthResponse>, A
             nas_protocol::PartitionInfo,
             nas_protocol::DisksResponse,
             nas_protocol::SmartHealth,
+            nas_protocol::MountRequest,
+            nas_protocol::MountResponse,
             FileEntry,
             FilesResponse,
             FileKind,
@@ -437,6 +474,29 @@ mod tests {
         let app = router("0.1.0", database.clone())
             .layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
         Ok((app, database))
+    }
+
+    async fn app_with_smartctl(
+        smartctl: nas_storage::Smartctl,
+    ) -> Result<Router, Box<dyn std::error::Error>> {
+        let database = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await?;
+        sqlx::migrate!("../../migrations").run(&database).await?;
+        Ok(router_with_options(
+            "0.1.0",
+            database,
+            None,
+            Vec::new(),
+            MonitoringOptions::default(),
+            None,
+            StorageOptions {
+                sysfs: nas_storage::Sysfs::default(),
+                smartctl,
+            },
+        )
+        .layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000)))))
     }
 
     fn json_request(method: Method, path: &str, body: serde_json::Value) -> Request<Body> {
@@ -1532,6 +1592,139 @@ mod tests {
                 "{name} -> {status}"
             );
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn storage_smart_uses_real_device_when_available()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // 真实设备只在 NAS 上存在；其他环境跳过并说明，不伪造健康数据。
+        if !std::path::Path::new("/usr/bin/smartctl").exists()
+            || !std::path::Path::new("/dev/sda").exists()
+        {
+            eprintln!("跳过：本机缺少 /usr/bin/smartctl 或 /dev/sda");
+            return Ok(());
+        }
+        let (app, _database) = app().await?;
+        let response = send(&app, bootstrap_request("admin", ADMIN_PASSWORD)).await;
+        let cookie = session_cookie(&response);
+        let request = Request::get("/api/v1/storage/disks/sda/smart")
+            .header(header::COOKIE, &cookie)
+            .body(Body::empty())?;
+        let response = send(&app, request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let health: nas_protocol::SmartHealth =
+            serde_json::from_slice(&to_bytes(response.into_body(), 65536).await?)?;
+        assert_eq!(health.device, "sda");
+        assert!(
+            health.passed.is_some() || health.message.is_some(),
+            "应给出健康结论或权限说明：{health:?}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn storage_smart_timeout_maps_to_503() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let script = directory.path().join("slow-smartctl");
+        std::fs::write(&script, "#!/bin/sh\nsleep 30\n")?;
+        let mut permissions = std::fs::metadata(&script)?.permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o700);
+        std::fs::set_permissions(&script, permissions)?;
+        let app = app_with_smartctl(nas_storage::Smartctl::new(
+            &script,
+            Duration::from_millis(200),
+        ))
+        .await?;
+        let response = send(&app, bootstrap_request("admin", ADMIN_PASSWORD)).await;
+        let cookie = session_cookie(&response);
+        let started = std::time::Instant::now();
+        let request = Request::get("/api/v1/storage/disks/sda/smart")
+            .header(header::COOKIE, &cookie)
+            .body(Body::empty())?;
+        assert_eq!(
+            send(&app, request).await.status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn storage_mount_requires_admin_confirmation_and_privd()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (app, _database) = app().await?;
+        let response = send(&app, bootstrap_request("admin", ADMIN_PASSWORD)).await;
+        let admin_cookie = session_cookie(&response);
+        let request = authed_json_request(
+            Method::POST,
+            USERS_PATH,
+            &admin_cookie,
+            json!({ "username": "reader", "password": "readonly-pass-123", "role": "readonly" }),
+        );
+        assert_eq!(send(&app, request).await.status(), StatusCode::OK);
+        let response = send(&app, login_request("reader", "readonly-pass-123")).await;
+        let reader_cookie = session_cookie(&response);
+
+        let body = json!({
+            "device": "sdb1",
+            "mount_point": "/data/mnt/data2",
+            "filesystem": "xfs",
+            "confirm": "/data/mnt/data2",
+        });
+        let request = authed_json_request(
+            Method::POST,
+            nas_protocol::STORAGE_MOUNTS_PATH,
+            &reader_cookie,
+            body.clone(),
+        );
+        assert_eq!(send(&app, request).await.status(), StatusCode::FORBIDDEN);
+
+        let mut wrong = body.clone();
+        wrong["confirm"] = json!("/data/mnt/other");
+        let request = authed_json_request(
+            Method::POST,
+            nas_protocol::STORAGE_MOUNTS_PATH,
+            &admin_cookie,
+            wrong,
+        );
+        assert_eq!(
+            send(&app, request).await.status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+
+        let mut outside = body.clone();
+        outside["mount_point"] = json!("/etc");
+        outside["confirm"] = json!("/etc");
+        let request = authed_json_request(
+            Method::POST,
+            nas_protocol::STORAGE_MOUNTS_PATH,
+            &admin_cookie,
+            outside,
+        );
+        assert_eq!(
+            send(&app, request).await.status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+
+        let request = authed_json_request(
+            Method::POST,
+            nas_protocol::STORAGE_MOUNTS_PATH,
+            &admin_cookie,
+            body,
+        );
+        assert_eq!(
+            send(&app, request).await.status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+
+        let request = Request::delete(format!(
+            "{}?mount_point=/data/mnt/data2&confirm=/data/mnt/data2",
+            nas_protocol::STORAGE_MOUNTS_PATH
+        ))
+        .header(header::COOKIE, &reader_cookie)
+        .body(Body::empty())?;
+        assert_eq!(send(&app, request).await.status(), StatusCode::FORBIDDEN);
         Ok(())
     }
 

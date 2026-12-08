@@ -9,8 +9,9 @@ use std::{
 };
 
 use nas_protocol::privd::{
-    DEFAULT_PRIVD_SOCKET, PRIVD_MAX_FRAME, PrivdErrorCode, PrivdRequest, PrivdResponse,
-    decode_frame, encode_frame, valid_unit_name,
+    DEFAULT_PRIVD_SOCKET, MOUNT_ROOT, PRIVD_MAX_FRAME, PrivdErrorCode, PrivdRequest, PrivdResponse,
+    decode_frame, encode_frame, valid_device_name, valid_filesystem, valid_mount_point,
+    valid_unit_name,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -21,7 +22,13 @@ use tokio::{
 use tracing_subscriber::{EnvFilter, filter::LevelFilter};
 
 const SYSTEMCTL: &str = "/usr/bin/systemctl";
+const SMARTCTL: &str = "/usr/bin/smartctl";
+const MOUNT: &str = "/usr/bin/mount";
+const UMOUNT: &str = "/usr/bin/umount";
+const MOUNTS: &str = "/proc/self/mounts";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+const SMART_TIMEOUT: Duration = Duration::from_secs(10);
+const MOUNT_TIMEOUT: Duration = Duration::from_secs(15);
 const OUTPUT_LIMIT: usize = 4096;
 
 #[derive(Debug)]
@@ -215,6 +222,314 @@ async fn handle_request(request: PrivdRequest) -> PrivdResponse {
             version: env!("CARGO_PKG_VERSION").to_owned(),
         },
         PrivdRequest::ServiceStatus { unit } => service_status(&unit).await,
+        PrivdRequest::Smart { device } => smart_health(&device).await,
+        PrivdRequest::Mount {
+            device,
+            mount_point,
+            filesystem,
+        } => mount_device(&device, &mount_point, &filesystem).await,
+        PrivdRequest::Unmount { mount_point } => unmount_device(&mount_point).await,
+    }
+}
+
+/// 通过固定路径的 smartctl 读取健康摘要。smartctl 权限不足时会返回带说明的结果。
+async fn smart_health(device: &str) -> PrivdResponse {
+    if !valid_device_name(device) {
+        return PrivdResponse::Error {
+            code: PrivdErrorCode::InvalidRequest,
+            message: "设备名不合法".to_owned(),
+        };
+    }
+    let output = tokio::time::timeout(
+        SMART_TIMEOUT,
+        Command::new(SMARTCTL)
+            .args(["-j", "-H", "-i", "-A"])
+            .arg(format!("/dev/{device}"))
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await;
+    let output = match output {
+        Ok(Ok(output)) => output,
+        Ok(Err(error)) => {
+            tracing::error!(error = %error, device, action = "storage.smart", "无法执行 smartctl");
+            return PrivdResponse::Error {
+                code: PrivdErrorCode::SmartFailed,
+                message: "无法调用 smartctl".to_owned(),
+            };
+        }
+        Err(_) => {
+            tracing::error!(device, action = "storage.smart", "smartctl 查询超时");
+            return PrivdResponse::Error {
+                code: PrivdErrorCode::SmartFailed,
+                message: "SMART 查询超时".to_owned(),
+            };
+        }
+    };
+    match nas_storage::parse_smart(device, &output.stdout, output.status.success()) {
+        Ok(health) => {
+            tracing::info!(
+                device,
+                action = "storage.smart",
+                outcome = "success",
+                "SMART 查询完成"
+            );
+            PrivdResponse::Smart { health }
+        }
+        Err(error) => {
+            tracing::warn!(
+                device,
+                error = %error,
+                action = "storage.smart",
+                outcome = "failure",
+                "无法解析 SMART 输出"
+            );
+            PrivdResponse::Error {
+                code: PrivdErrorCode::SmartFailed,
+                message: "无法解析 smartctl 输出".to_owned(),
+            }
+        }
+    }
+}
+
+fn invalid_request(message: &str) -> PrivdResponse {
+    PrivdResponse::Error {
+        code: PrivdErrorCode::InvalidRequest,
+        message: message.to_owned(),
+    }
+}
+
+fn mount_failed(message: String) -> PrivdResponse {
+    PrivdResponse::Error {
+        code: PrivdErrorCode::MountFailed,
+        message,
+    }
+}
+
+/// 读取挂载表：每行前两列是源设备与挂载点。
+fn current_mounts() -> Option<Vec<(String, String)>> {
+    let data = std::fs::read_to_string(MOUNTS).ok()?;
+    Some(
+        data.lines()
+            .filter_map(|line| {
+                let mut fields = line.split_whitespace();
+                Some((fields.next()?.to_owned(), fields.next()?.to_owned()))
+            })
+            .collect(),
+    )
+}
+
+fn is_mounted(mount_point: &str) -> bool {
+    current_mounts()
+        .map(|mounts| mounts.iter().any(|(_, target)| target == mount_point))
+        .unwrap_or(false)
+}
+
+fn output_detail(stderr: &[u8], status: std::process::ExitStatus) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    let clipped: String = text.trim().chars().take(OUTPUT_LIMIT).collect();
+    if clipped.is_empty() {
+        format!("mount 退出码 {status}")
+    } else {
+        clipped
+    }
+}
+
+/// 挂载失败后若挂载表里已经出现目标，就执行一次回滚卸载。
+async fn rollback_if_mounted(mount_point: &str) {
+    if !is_mounted(mount_point) {
+        return;
+    }
+    let result = tokio::time::timeout(
+        MOUNT_TIMEOUT,
+        Command::new(UMOUNT)
+            .arg(mount_point)
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await;
+    match result {
+        Ok(Ok(output)) if output.status.success() => {
+            tracing::warn!(
+                mount_point,
+                action = "storage.mount",
+                "挂载未通过核对，已回滚卸载"
+            );
+        }
+        Ok(Ok(output)) => {
+            tracing::error!(
+                mount_point,
+                status = %output.status,
+                action = "storage.mount",
+                "回滚卸载失败，需要人工处理"
+            );
+        }
+        Ok(Err(error)) => {
+            tracing::error!(mount_point, error = %error, action = "storage.mount", "回滚卸载无法执行");
+        }
+        Err(_) => {
+            tracing::error!(mount_point, action = "storage.mount", "回滚卸载超时");
+        }
+    }
+}
+
+/// 受控挂载：固定设备路径、固定挂载根目录、固定参数数组，失败自动回滚。
+async fn mount_device(device: &str, mount_point: &str, filesystem: &str) -> PrivdResponse {
+    if !valid_device_name(device) {
+        return invalid_request("设备名不合法");
+    }
+    if !valid_mount_point(mount_point) {
+        return invalid_request("挂载点必须是 /data/mnt/<名称>");
+    }
+    if !valid_filesystem(filesystem) {
+        return invalid_request("文件系统类型不受支持");
+    }
+    let device_path = format!("/dev/{device}");
+    let Ok(metadata) = std::fs::metadata(&device_path) else {
+        return PrivdResponse::Error {
+            code: PrivdErrorCode::DeviceNotFound,
+            message: "块设备不存在".to_owned(),
+        };
+    };
+    if !metadata.file_type().is_block_device() {
+        return PrivdResponse::Error {
+            code: PrivdErrorCode::DeviceNotFound,
+            message: "目标不是块设备".to_owned(),
+        };
+    }
+    if let Err(error) = std::fs::create_dir_all(MOUNT_ROOT) {
+        tracing::error!(error = %error, action = "storage.mount", "无法创建挂载根目录");
+        return mount_failed("无法创建挂载根目录".to_owned());
+    }
+    let target = Path::new(mount_point);
+    match std::fs::symlink_metadata(target) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => return invalid_request("挂载点已存在且不是目录"),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if let Err(error) = std::fs::create_dir(target) {
+                tracing::error!(error = %error, mount_point, action = "storage.mount", "无法创建挂载点");
+                return mount_failed("无法创建挂载点".to_owned());
+            }
+        }
+        Err(error) => {
+            tracing::error!(error = %error, mount_point, action = "storage.mount", "无法检查挂载点");
+            return mount_failed("无法检查挂载点".to_owned());
+        }
+    }
+    let empty = match std::fs::read_dir(target) {
+        Ok(mut entries) => entries.next().is_none(),
+        Err(error) => {
+            tracing::error!(error = %error, mount_point, action = "storage.mount", "无法读取挂载点");
+            return mount_failed("无法读取挂载点".to_owned());
+        }
+    };
+    if !empty {
+        return mount_failed("挂载点非空，拒绝遮盖已有数据".to_owned());
+    }
+    let Some(mounts) = current_mounts() else {
+        return mount_failed("无法读取挂载表".to_owned());
+    };
+    if mounts.iter().any(|(_, mounted)| mounted == mount_point) {
+        return invalid_request("挂载点已有文件系统挂载");
+    }
+    if mounts.iter().any(|(source, _)| source == &device_path) {
+        return invalid_request("设备已经挂载到其他位置");
+    }
+
+    let output = tokio::time::timeout(
+        MOUNT_TIMEOUT,
+        Command::new(MOUNT)
+            .args(["-t", filesystem, "-o", "nosuid,nodev"])
+            .arg(&device_path)
+            .arg(mount_point)
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await;
+    let failure = match output {
+        Ok(Ok(output)) if output.status.success() => None,
+        Ok(Ok(output)) => Some(output_detail(&output.stderr, output.status)),
+        Ok(Err(error)) => Some(format!("无法执行 mount：{error}")),
+        Err(_) => Some("mount 超时".to_owned()),
+    };
+    if let Some(detail) = failure {
+        rollback_if_mounted(mount_point).await;
+        tracing::warn!(
+            device,
+            mount_point,
+            filesystem,
+            detail,
+            action = "storage.mount",
+            outcome = "failure",
+            "挂载失败"
+        );
+        return mount_failed(format!("挂载失败：{detail}"));
+    }
+    if !is_mounted(mount_point) {
+        rollback_if_mounted(mount_point).await;
+        return mount_failed("挂载后核对失败，已回滚".to_owned());
+    }
+    tracing::info!(
+        device,
+        mount_point,
+        filesystem,
+        action = "storage.mount",
+        outcome = "success",
+        "挂载完成"
+    );
+    PrivdResponse::Mounted {
+        device: device.to_owned(),
+        mount_point: mount_point.to_owned(),
+        filesystem: filesystem.to_owned(),
+    }
+}
+
+/// 受控卸载：只允许卸载受控挂载点，不做惰性卸载。
+async fn unmount_device(mount_point: &str) -> PrivdResponse {
+    if !valid_mount_point(mount_point) {
+        return invalid_request("挂载点必须是 /data/mnt/<名称>");
+    }
+    if !is_mounted(mount_point) {
+        return PrivdResponse::Error {
+            code: PrivdErrorCode::NotMounted,
+            message: "挂载点当前未挂载".to_owned(),
+        };
+    }
+    let output = tokio::time::timeout(
+        MOUNT_TIMEOUT,
+        Command::new(UMOUNT)
+            .arg(mount_point)
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await;
+    let failure = match output {
+        Ok(Ok(output)) if output.status.success() => None,
+        Ok(Ok(output)) => Some(output_detail(&output.stderr, output.status)),
+        Ok(Err(error)) => Some(format!("无法执行 umount：{error}")),
+        Err(_) => Some("umount 超时".to_owned()),
+    };
+    if let Some(detail) = failure {
+        tracing::warn!(
+            mount_point,
+            detail,
+            action = "storage.unmount",
+            outcome = "failure",
+            "卸载失败"
+        );
+        return mount_failed(format!("卸载失败：{detail}"));
+    }
+    if is_mounted(mount_point) {
+        return mount_failed("卸载后仍在挂载表中".to_owned());
+    }
+    tracing::info!(
+        mount_point,
+        action = "storage.unmount",
+        outcome = "success",
+        "卸载完成"
+    );
+    PrivdResponse::Unmounted {
+        mount_point: mount_point.to_owned(),
     }
 }
 
@@ -307,6 +622,45 @@ mod tests {
         assert!(!valid_unit_name("ssh service"));
         assert!(!valid_unit_name("ssh.service; reboot"));
         assert!(!valid_unit_name(""));
+    }
+
+    #[tokio::test]
+    async fn mount_and_smart_requests_are_validated_before_running_commands() {
+        for request in [
+            PrivdRequest::Mount {
+                device: "../sda".to_owned(),
+                mount_point: "/data/mnt/a".to_owned(),
+                filesystem: "xfs".to_owned(),
+            },
+            PrivdRequest::Mount {
+                device: "sdb1".to_owned(),
+                mount_point: "/etc".to_owned(),
+                filesystem: "xfs".to_owned(),
+            },
+            PrivdRequest::Mount {
+                device: "sdb1".to_owned(),
+                mount_point: "/data/mnt/../escape".to_owned(),
+                filesystem: "xfs".to_owned(),
+            },
+            PrivdRequest::Mount {
+                device: "sdb1".to_owned(),
+                mount_point: "/data/mnt/a".to_owned(),
+                filesystem: "tmpfs".to_owned(),
+            },
+            PrivdRequest::Unmount {
+                mount_point: "/".to_owned(),
+            },
+            PrivdRequest::Smart {
+                device: "sda;reboot".to_owned(),
+            },
+        ] {
+            match handle_request(request).await {
+                PrivdResponse::Error { code, .. } => {
+                    assert_eq!(code, PrivdErrorCode::InvalidRequest)
+                }
+                other => panic!("意外响应：{other:?}"),
+            }
+        }
     }
 
     #[tokio::test]
