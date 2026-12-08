@@ -3037,6 +3037,7 @@ version = "0.1.0"
 dependencies = [
  "argon2",
  "axum",
+ "futures-util",
  "getrandom 0.3.4",
  "hex",
  "ipnet",
@@ -3048,6 +3049,7 @@ dependencies = [
  "sqlx",
  "tokio",
  "tokio-stream",
+ "tokio-util",
  "tower",
  "tracing",
  "unicode-script",
@@ -3066,7 +3068,10 @@ dependencies = [
 name = "nas-metrics"
 version = "0.1.0"
 dependencies = [
+ "nas-protocol",
+ "rustix",
  "thiserror",
+ "tracing",
 ]
 
 [[package]]
@@ -3117,6 +3122,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-util",
  "tower-http",
  "tracing",
  "tracing-subscriber",
@@ -5220,6 +5226,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
+ "futures-util",
  "pin-project-lite",
  "tokio",
 ]

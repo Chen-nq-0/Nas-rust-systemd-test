@@ -144,6 +144,9 @@ pub(crate) fn install_accessibility(
     connection.set_attribute("class", "nas-visually-hidden")?;
     connection.set_attribute("role", "status")?;
     main.append_child(&connection)?;
+    let metrics = element("p", "nas-metrics-summary")?;
+    metrics.set_attribute("class", "nas-visually-hidden")?;
+    main.append_child(&metrics)?;
 
     body.insert_before(&nav, Some(&canvas))?;
     body.insert_before(&main, Some(&canvas))?;

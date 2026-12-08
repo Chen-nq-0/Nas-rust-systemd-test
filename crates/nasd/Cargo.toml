@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+tokio-util.workspace = true
 axum.workspace = true
 nas-api.workspace = true
 nas-core.workspace = true

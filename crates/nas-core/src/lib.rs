@@ -14,6 +14,7 @@ const DB_PATH_ENV: &str = "NASD_DB_PATH";
 const PRIVD_SOCKET_ENV: &str = "NASD_PRIVD_SOCKET";
 const AUDIT_RETENTION_ENV: &str = "NASD_AUDIT_RETENTION_DAYS";
 const DEFAULT_AUDIT_RETENTION_DAYS: u32 = 90;
+const METRICS_INTERVAL_ENV: &str = "NASD_METRICS_INTERVAL_SECONDS";
 const TRUSTED_PROXIES_ENV: &str = "NASD_TRUSTED_PROXIES";
 
 #[derive(Debug)]
@@ -23,6 +24,7 @@ pub struct Config {
     pub database: PathBuf,
     pub privd_socket: Option<PathBuf>,
     pub audit_retention_days: u32,
+    pub metrics_interval: std::time::Duration,
     pub trusted_proxies: Vec<ipnet::IpNet>,
 }
 
@@ -38,6 +40,8 @@ pub enum ConfigError {
     AuditRetention,
     #[error("NASD_TRUSTED_PROXIES 必须为逗号分隔的 IP 地址或 CIDR 网段")]
     TrustedProxies,
+    #[error("NASD_METRICS_INTERVAL_SECONDS 必须为 2 到 60 之间的整数")]
+    MetricsInterval,
 }
 
 impl Config {
@@ -54,6 +58,7 @@ impl Config {
                 .unwrap_or_else(|| PathBuf::from(".nasd/nasd.sqlite3")),
             privd_socket: optional_path(PRIVD_SOCKET_ENV)?,
             audit_retention_days: audit_retention_days()?,
+            metrics_interval: metrics_interval()?,
             trusted_proxies: trusted_proxies()?,
         })
     }
@@ -99,4 +104,16 @@ fn optional_path(key: &'static str) -> Result<Option<PathBuf>, ConfigError> {
         Some(value) => Ok(Some(PathBuf::from(value))),
         None => Ok(None),
     }
+}
+
+fn metrics_interval() -> Result<std::time::Duration, ConfigError> {
+    let seconds: u64 = match env::var(METRICS_INTERVAL_ENV) {
+        Ok(value) => value.parse().map_err(|_| ConfigError::MetricsInterval)?,
+        Err(VarError::NotPresent) => 5,
+        Err(VarError::NotUnicode(_)) => return Err(ConfigError::MetricsInterval),
+    };
+    if !(2..=60).contains(&seconds) {
+        return Err(ConfigError::MetricsInterval);
+    }
+    Ok(std::time::Duration::from_secs(seconds))
 }

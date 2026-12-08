@@ -33,6 +33,7 @@ use nas_protocol::{
     UpdateUserRequest, UserRole, UserSummary, UsersResponse,
 };
 use sqlx::SqlitePool;
+use tokio_util::sync::CancellationToken;
 use utoipa::{
     Modify, OpenApi,
     openapi::{
@@ -57,6 +58,8 @@ struct ApiState {
     privd_socket: Option<PathBuf>,
     trusted_proxies: Vec<ipnet::IpNet>,
     metrics: Arc<metrics::MetricsSource>,
+    service_monitor: Arc<system::ServiceMonitor>,
+    monitoring: MonitoringOptions,
 }
 
 impl ApiState {
@@ -101,6 +104,40 @@ pub fn router_with_privd(
     privd_socket: Option<PathBuf>,
     trusted_proxies: Vec<ipnet::IpNet>,
 ) -> Router {
+    router_with_monitoring(
+        version,
+        database,
+        privd_socket,
+        trusted_proxies,
+        MonitoringOptions::default(),
+    )
+}
+
+#[derive(Clone)]
+pub struct MonitoringOptions {
+    pub interval: Duration,
+    pub shutdown: CancellationToken,
+}
+
+impl Default for MonitoringOptions {
+    fn default() -> Self {
+        Self {
+            interval: Duration::from_secs(5),
+            shutdown: CancellationToken::new(),
+        }
+    }
+}
+
+pub fn router_with_monitoring(
+    version: &'static str,
+    database: SqlitePool,
+    privd_socket: Option<PathBuf>,
+    trusted_proxies: Vec<ipnet::IpNet>,
+    mut monitoring: MonitoringOptions,
+) -> Router {
+    monitoring.interval = monitoring
+        .interval
+        .clamp(Duration::from_secs(2), Duration::from_secs(60));
     let (events, _) = tokio::sync::broadcast::channel(64);
     let state = ApiState {
         version,
@@ -109,6 +146,8 @@ pub fn router_with_privd(
         privd_socket,
         trusted_proxies,
         metrics: Arc::new(metrics::MetricsSource::default()),
+        service_monitor: Arc::new(system::ServiceMonitor::default()),
+        monitoring,
     };
     let protected = Router::new()
         .route(
@@ -129,6 +168,7 @@ pub fn router_with_privd(
         .route("/auth/password", post(auth::change_password))
         .route("/users/{id}", patch(users::update).delete(users::delete))
         .route("/system/metrics", get(metrics::current))
+        .route("/system/metrics/events", get(metrics::events))
         .route("/system/services/{unit}", get(system::service_status))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
@@ -234,6 +274,7 @@ async fn health(State(state): State<ApiState>) -> Result<Json<HealthResponse>, A
         jobs::cancel,
         jobs::events,
         metrics::current,
+        metrics::events,
         system::service_status,
     ),
     components(
@@ -1147,6 +1188,69 @@ mod tests {
         let second: SystemMetricsResponse =
             serde_json::from_slice(&to_bytes(response.into_body(), 8192).await?)?;
         assert_eq!(second, first, "短时间内应返回同一份缓存");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn metrics_stream_is_authenticated_and_stops_on_shutdown()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use futures_util::StreamExt;
+        use nas_protocol::SYSTEM_METRICS_EVENTS_PATH;
+
+        let (_, database) = app().await?;
+        let shutdown = CancellationToken::new();
+        let app = router_with_monitoring(
+            "test",
+            database,
+            None,
+            Vec::new(),
+            MonitoringOptions {
+                interval: Duration::from_secs(2),
+                shutdown: shutdown.clone(),
+            },
+        )
+        .layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 0))));
+        let unauthed = Request::get(SYSTEM_METRICS_EVENTS_PATH).body(Body::empty())?;
+        assert_eq!(
+            send(&app, unauthed).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let response = send(&app, bootstrap_request("admin", ADMIN_PASSWORD)).await;
+        let cookie = session_cookie(&response);
+        let request = Request::get(SYSTEM_METRICS_EVENTS_PATH)
+            .header(header::COOKIE, cookie)
+            .body(Body::empty())?;
+        let response = send(&app, request).await;
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "text/event-stream"
+        );
+        let mut stream = response.into_body().into_data_stream();
+        let raw = tokio::time::timeout(Duration::from_secs(3), stream.next())
+            .await?
+            .ok_or("收不到初始指标事件")??;
+        let event = std::str::from_utf8(&raw)?;
+        assert!(event.lines().any(|line| line == "event: metrics"));
+        let json = event
+            .lines()
+            .find_map(|line| line.strip_prefix("data: "))
+            .ok_or("缺少 SSE 快照")?;
+        let sample: SystemMetricsResponse = serde_json::from_str(json)?;
+        assert!(sample.memory_total_bytes > 0);
+        assert!(sample.cpu_usage_percent.is_some());
+        assert!(!sample.services.is_empty());
+        assert!(
+            sample
+                .services
+                .iter()
+                .all(|service| service.state == nas_protocol::KeyServiceState::Unavailable)
+        );
+        shutdown.cancel();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), stream.next())
+                .await?
+                .is_none()
+        );
         Ok(())
     }
 

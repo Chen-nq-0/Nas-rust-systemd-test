@@ -23,6 +23,7 @@ nas-metrics = { path = "crates/nas-metrics" }
 nas-protocol = { path = "crates/nas-protocol" }
 argon2 = { version = "0.5.3", default-features = false, features = ["std", "password-hash"] }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 getrandom = { version = "0.3.4", features = ["std"] }
 hex = "0.4.3"
 serde = { version = "1.0.229", features = ["derive"] }
@@ -33,6 +34,7 @@ ipnet = "2.12.3"
 thiserror = "2.0.21"
 tokio = "1.54.1"
 tokio-stream = { version = "0.1.19", features = ["sync"] }
+tokio-util = { version = "0.7.20", features = ["rt"] }
 tracing = "0.1.44"
 unicode-script = "0.5.9"
 utoipa = "5.5.0"

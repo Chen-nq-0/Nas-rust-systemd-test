@@ -531,6 +531,14 @@ WASM 前端：
 
 ## 10. 仪表盘与系统监控（M3）
 
-`GET /api/v1/system/metrics` 复用会话中间件和统一错误响应，匿名请求返回 HTTP 401。`nas-metrics` 只读 `/proc`，以约 250 毫秒内的 `/proc/stat` 累计值差分计算整机 CPU 使用率，逻辑核心按 `cpuN` 行计数。内存已用量等于 `MemTotal - MemAvailable`，交换已用量等于 `SwapTotal - SwapFree`。负载来自 `/proc/loadavg`，主机名、内核发行号与运行时间取自 `/proc/sys/kernel/` 和 `/proc/uptime`。短时间内的并发请求共享同一份采样，缓存有效期 2 秒。没有概览请求时不启动后台采样。
+`GET /api/v1/system/metrics` 返回单次快照，`GET /api/v1/system/metrics/events` 为 SSE，逐次发送 `metrics` 完整快照，采样失败时发送 `metrics-unavailable`。两条路由复用会话鉴权，匿名返回 401，指标 SSE 每次推送前重新校验会话。降级的局部指标以 `null` 或不可用状态表示。关闭服务时主动结束指标和任务 SSE。
 
-概览进入时加载快照，用户可用指针、键盘或触控刷新。页面显示采样时间，采样失败时保留已读取的快照并显示错误。2026-12-08 用 NAS 隔离 release 和 Windows 无头 Chrome 158 验收，逻辑核心数、内存总量、主机名和内核发行号与 NAS `/proc` 一致，窄屏 390 CSS 像素无横向溢出。原生与 WASM Clippy、工作区测试、release 构建及中文 IME 和同源文件传输回归通过。正式页面将在部署该 release 后显示首批指标，定时采样和 SSE 自动更新在后续任务中接入。 [API 实现](../rust-nas/crates/nas-api/src/metrics.rs) [验收记录](../acceptance/m3-dashboard-20261208/browser/result.json) [桌面截图](../acceptance/m3-dashboard-20261208/browser/dashboard.png) [窄屏截图](../acceptance/m3-dashboard-20261208/browser/dashboard-mobile-details.png)
+- CPU、内存、负载、主机名、Linux 内核和运行时间来自 `/proc`。CPU 整机使用率按约 250 毫秒窗口内的累计差分计算。内存已用量取 `MemTotal - MemAvailable`。
+- 容量由 `/proc/self/mountinfo` 与 `statvfs` 获取，只展示本地块设备挂载，区分已用与可供普通用户使用的空间。磁盘 I/O 按 `/proc/diskstats` 的 512 字节扇区计数差分，展示整设备速率，排除分区和 loop、ram、zram 设备。NAS 实测根分区为 Btrfs，`/data` 为 XFS，概览按实际文件系统展示。
+- 非回环网卡的状态来自 `/sys/class/net`，收发吞吐按 `/proc/net/dev` 的字节计数差分。磁盘和网络速率是同一短采样窗口内的平均值，计数回退或缺少基线时不展示数值。
+- 温度优先读取 hwmon，找不到有效 hwmon 读数时回退到 thermal zone。内核毫摄氏度转换为摄氏度。无可读传感器时给出空态。
+- 关键服务通过已有 `nas-privd` 只读接口查询固定的 `nasd.service`、`nas-privd.service`、`systemd-networkd.service`、`sshd.service` 和 `smb.service`，状态缓存 30 秒，特权助手不可达时不影响其他指标。
+
+`NASD_METRICS_INTERVAL_SECONDS` 接受 2 到 60 秒，默认 5 秒。普通请求和 SSE 复用同一缓存，文件采集放在阻塞线程，活跃连接按需采样。概览首次进入拉取快照，浏览器自动重连后由服务端立即发送完整快照，离开概览或登出时关闭指标连接。CPU 和内存图各保留最近 30 个样本。刷新按钮支持鼠标、键盘与触控，屏幕阅读器可以查看最新文本摘要，自动更新不会反复打断播报。
+
+2026-12-08，`mise run check` 和 `mise run release` 通过。在 NAS 临时实例核对磁盘、网卡、7 个温度读数与服务状态；在 Windows 无头 Chrome 158 验证桌面及 390 CSS 像素布局、键盘和触摸刷新、主动重启服务后的原页面重连，以及离开概览释放 SSE。中文 IME 与同源文件传输回归通过。正式服务部署待授权。 [验收报告](../acceptance/m3-final-20261208/ACCEPTANCE.md) [完整构建摘要](../acceptance/m3-final-20261208/release.sha256)

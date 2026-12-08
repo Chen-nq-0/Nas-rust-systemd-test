@@ -1,0 +1,381 @@
+//! 概览卡片、主机状态和真实采样趋势。
+
+use std::collections::VecDeque;
+
+use gpui::{Div, div, prelude::*, px, rgb};
+use nas_protocol::{KeyServiceState, SystemMetricsResponse};
+
+use crate::{platform, shell};
+
+const ACCENT: u32 = 0x265bbc;
+const RAM_ACCENT: u32 = 0x17675e;
+const POSITIVE: u32 = 0x216047;
+const WARNING: u32 = 0x8d3b29;
+const CHART_BACKGROUND: u32 = 0xeaf0f9;
+const HISTORY_LIMIT: usize = 30;
+
+#[derive(Default)]
+pub(crate) struct MetricHistory(VecDeque<(i64, Option<f64>, f64)>);
+
+impl MetricHistory {
+    pub(crate) fn record(&mut self, metrics: &SystemMetricsResponse) {
+        let sample = (
+            metrics.collected_at,
+            metrics.cpu_usage_percent,
+            memory_percent(metrics),
+        );
+        if let Some(latest) = self.0.back_mut()
+            && latest.0 == sample.0
+        {
+            *latest = sample;
+            return;
+        }
+        if self.0.len() == HISTORY_LIMIT {
+            self.0.pop_front();
+        }
+        self.0.push_back(sample);
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
+pub(crate) fn panels(
+    metrics: &SystemMetricsResponse,
+    history: &MetricHistory,
+    compact: bool,
+) -> Div {
+    let cpu = metrics
+        .cpu_usage_percent
+        .map_or_else(|| "暂不可用".to_owned(), |usage| format!("{usage:.1}%"));
+    let memory = memory_percent(metrics);
+    let cpu_panel = value_panel(
+        "CPU 使用率",
+        cpu,
+        format!("{} 个逻辑核心", metrics.cpu_cores),
+    )
+    .child(trend(history.0.iter().map(|sample| sample.1), ACCENT));
+    let memory_panel = value_panel(
+        "内存 (RAM)",
+        format!("{memory:.1}%"),
+        format!(
+            "{} / {}",
+            format_bytes(metrics.memory_used_bytes),
+            format_bytes(metrics.memory_total_bytes)
+        ),
+    )
+    .child(trend(
+        history.0.iter().map(|sample| Some(sample.2)),
+        RAM_ACCENT,
+    ));
+    let mut host = panel("主机信息")
+        .child(reading("主机名", metrics.host_name.clone()))
+        .child(reading("Linux 内核", metrics.kernel_version.clone()))
+        .child(reading("运行时间", format_uptime(metrics.uptime_seconds)))
+        .child(reading(
+            "平均负载 (1 / 5 / 15 分钟)",
+            format!(
+                "{:.2} / {:.2} / {:.2}",
+                metrics.load_one, metrics.load_five, metrics.load_fifteen
+            ),
+        ));
+    if metrics.swap_total_bytes > 0 {
+        host = host.child(reading(
+            "交换空间",
+            format!(
+                "{} / {}",
+                format_bytes(metrics.swap_used_bytes),
+                format_bytes(metrics.swap_total_bytes)
+            ),
+        ));
+    }
+    let services = panel("关键服务").children(metrics.services.iter().map(|service| {
+        let (text, color) = service_status(&service.state);
+        reading(&service.unit, div().text_color(rgb(color)).child(text))
+    }));
+    let storage = panel("磁盘容量").children(match metrics.mounts.as_deref() {
+        Some(mounts) if !mounts.is_empty() => mounts
+            .iter()
+            .map(|mount| {
+                reading(
+                    format!("{} · {}", mount.mount_point, mount.filesystem),
+                    format!(
+                        "已用 {} / {} · 可用 {}",
+                        format_bytes(mount.used_bytes),
+                        format_bytes(mount.total_bytes),
+                        format_bytes(mount.available_bytes)
+                    ),
+                )
+            })
+            .collect(),
+        Some(_) => vec![muted("未检测到本地块设备挂载")],
+        None => vec![muted("暂无法读取挂载容量")],
+    });
+    let disk = panel("磁盘读写").children(match metrics.disk_io.as_deref() {
+        Some(disks) if !disks.is_empty() => disks
+            .iter()
+            .map(|disk| {
+                reading(
+                    &disk.device,
+                    format!(
+                        "读 {} · 写 {}",
+                        format_rate(disk.read_bytes_per_second),
+                        format_rate(disk.write_bytes_per_second)
+                    ),
+                )
+            })
+            .collect(),
+        Some(_) => vec![muted("未检测到块设备")],
+        None => vec![muted("暂无法读取磁盘读写")],
+    });
+    let network = panel("网络").children(match metrics.network.as_deref() {
+        Some(interfaces) if !interfaces.is_empty() => interfaces
+            .iter()
+            .map(|interface| {
+                let state = link_status(interface.operstate.as_deref(), interface.carrier);
+                reading(
+                    format!("{} · {state}", interface.name),
+                    format!(
+                        "接收 {} · 发送 {}",
+                        format_rate(interface.receive_bytes_per_second),
+                        format_rate(interface.transmit_bytes_per_second)
+                    ),
+                )
+            })
+            .collect(),
+        Some(_) => vec![muted("未检测到非回环网卡")],
+        None => vec![muted("暂无法读取网卡状态")],
+    });
+    let temperatures = panel("温度").children(match metrics.temperatures.as_deref() {
+        Some(sensors) if !sensors.is_empty() => sensors
+            .iter()
+            .map(|reading_value| {
+                reading(
+                    &reading_value.sensor,
+                    format!("{:.1} °C", reading_value.celsius),
+                )
+            })
+            .collect(),
+        Some(_) => vec![muted("未检测到可读温度传感器")],
+        None => vec![muted("暂无法读取温度传感器")],
+    });
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap_4()
+        .child(pair(cpu_panel, memory_panel, compact))
+        .child(pair(host, services, compact))
+        .child(pair(storage, disk, compact))
+        .child(pair(network, temperatures, compact))
+}
+
+fn pair(first: Div, second: Div, compact: bool) -> Div {
+    div()
+        .w_full()
+        .flex()
+        .gap_4()
+        .when(compact, |row| row.flex_col())
+        .child(first)
+        .child(second)
+}
+
+fn panel(title: &'static str) -> Div {
+    div()
+        .flex_1()
+        .min_w(px(0.))
+        .flex()
+        .flex_col()
+        .gap_3()
+        .p(px(16.))
+        .bg(rgb(shell::PANEL))
+        .border_1()
+        .border_color(rgb(shell::BORDER))
+        .rounded_md()
+        .child(div().text_size(px(16.)).child(title))
+}
+
+fn value_panel(title: &'static str, value: String, detail: String) -> Div {
+    panel(title)
+        .child(div().text_size(px(28.)).child(value))
+        .child(muted(detail))
+}
+
+fn reading(label: impl Into<gpui::SharedString>, value: impl IntoElement) -> Div {
+    div()
+        .w_full()
+        .min_w(px(0.))
+        .flex()
+        .flex_wrap()
+        .gap_2()
+        .items_baseline()
+        .justify_between()
+        .child(muted(label))
+        .child(div().min_w(px(0.)).text_size(px(13.)).child(value))
+}
+
+fn muted(text: impl Into<gpui::SharedString>) -> Div {
+    div()
+        .min_w(px(0.))
+        .text_size(px(13.))
+        .text_color(rgb(shell::MUTED))
+        .child(text.into())
+}
+
+fn trend(values: impl Iterator<Item = Option<f64>>, accent: u32) -> Div {
+    let mut count = 0;
+    let bars = values
+        .map(|value| {
+            if value.is_some() {
+                count += 1;
+            }
+            div().flex_1().min_w(px(0.)).when_some(value, |bar, value| {
+                bar.h(px((value.clamp(0.0, 100.0) * 0.45) as f32 + 1.0))
+                    .bg(rgb(accent))
+            })
+        })
+        .collect::<Vec<_>>();
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(
+            div()
+                .w_full()
+                .h(px(56.))
+                .bg(rgb(CHART_BACKGROUND))
+                .px(px(6.))
+                .pb(px(5.))
+                .flex()
+                .gap(px(2.))
+                .items_end()
+                .children(bars),
+        )
+        .child(muted(if count < 2 {
+            format!("{count} 个有效样本")
+        } else {
+            format!("最近 {count} 个有效样本 · 0–100%")
+        }))
+}
+
+fn service_status(state: &KeyServiceState) -> (String, u32) {
+    match state {
+        KeyServiceState::Known {
+            active_state,
+            sub_state,
+        } => match active_state.as_str() {
+            "active" => ("运行中".to_owned(), POSITIVE),
+            "inactive" => ("已停止".to_owned(), shell::MUTED),
+            "failed" => ("失败".to_owned(), WARNING),
+            _ => (format!("{active_state} · {sub_state}"), shell::MUTED),
+        },
+        KeyServiceState::NotFound => ("未安装".to_owned(), shell::MUTED),
+        KeyServiceState::Unavailable => ("暂不可查询".to_owned(), shell::MUTED),
+    }
+}
+
+fn link_status(operstate: Option<&str>, carrier: Option<bool>) -> &str {
+    match (operstate, carrier) {
+        (Some("up"), _) => "已连接",
+        (Some("down" | "lowerlayerdown"), _) | (_, Some(false)) => "已断开",
+        (_, Some(true)) => "链路已连接",
+        (Some("dormant"), _) => "等待连接",
+        _ => "状态未知",
+    }
+}
+
+fn format_bytes(bytes: u64) -> String {
+    units(bytes as f64)
+}
+
+fn format_rate(rate: Option<f64>) -> String {
+    rate.map_or_else(|| "待采样".to_owned(), |rate| format!("{}/s", units(rate)))
+}
+
+fn units(mut bytes: f64) -> String {
+    for unit in ["B", "KiB", "MiB", "GiB"] {
+        if bytes < 1024.0 {
+            return format!("{bytes:.1} {unit}");
+        }
+        bytes /= 1024.0;
+    }
+    format!("{bytes:.1} TiB")
+}
+
+fn format_uptime(seconds: u64) -> String {
+    let days = seconds / 86_400;
+    let hours = seconds % 86_400 / 3_600;
+    let minutes = seconds % 3_600 / 60;
+    if days > 0 {
+        format!("{days} 天 {hours} 小时 {minutes} 分")
+    } else if hours > 0 {
+        format!("{hours} 小时 {minutes} 分")
+    } else {
+        format!("{minutes} 分")
+    }
+}
+
+fn memory_percent(metrics: &SystemMetricsResponse) -> f64 {
+    metrics.memory_used_bytes as f64 * 100.0 / metrics.memory_total_bytes.max(1) as f64
+}
+
+pub(crate) fn summary(metrics: &SystemMetricsResponse) -> String {
+    use std::fmt::Write;
+    let cpu = metrics
+        .cpu_usage_percent
+        .map_or_else(|| "暂不可用".to_owned(), |usage| format!("{usage:.1}%"));
+    let mut text = format!(
+        "系统指标已更新：主机 {}，内核 {}，已运行 {}。CPU {cpu}，{} 个逻辑核心。内存 {} / {}，已用 {:.1}%。1 / 5 / 15 分钟负载 {:.2} / {:.2} / {:.2}。采样于 {}。",
+        metrics.host_name,
+        metrics.kernel_version,
+        format_uptime(metrics.uptime_seconds),
+        metrics.cpu_cores,
+        format_bytes(metrics.memory_used_bytes),
+        format_bytes(metrics.memory_total_bytes),
+        memory_percent(metrics),
+        metrics.load_one,
+        metrics.load_five,
+        metrics.load_fifteen,
+        platform::format_timestamp(metrics.collected_at)
+    );
+    for mount in metrics.mounts.iter().flatten() {
+        let _ = write!(
+            text,
+            " {} 可用 {}。",
+            mount.mount_point,
+            format_bytes(mount.available_bytes)
+        );
+    }
+    for disk in metrics.disk_io.iter().flatten() {
+        let _ = write!(
+            text,
+            " {} 读 {}，写 {}。",
+            disk.device,
+            format_rate(disk.read_bytes_per_second),
+            format_rate(disk.write_bytes_per_second)
+        );
+    }
+    for interface in metrics.network.iter().flatten() {
+        let _ = write!(
+            text,
+            " {} {}，接收 {}，发送 {}。",
+            interface.name,
+            link_status(interface.operstate.as_deref(), interface.carrier),
+            format_rate(interface.receive_bytes_per_second),
+            format_rate(interface.transmit_bytes_per_second)
+        );
+    }
+    for sensor in metrics.temperatures.iter().flatten() {
+        let _ = write!(text, " {} {:.1} 摄氏度。", sensor.sensor, sensor.celsius);
+    }
+    for service in &metrics.services {
+        let _ = write!(
+            text,
+            " {} {}。",
+            service.unit,
+            service_status(&service.state).0
+        );
+    }
+    text
+}

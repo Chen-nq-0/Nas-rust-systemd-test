@@ -66,11 +66,16 @@ async fn run() -> Result<(), Box<dyn Error>> {
         Err(error) => tracing::error!(error = %error, "无法清理过期审计事件"),
     }
     spawn_audit_prune(database.clone(), config.audit_retention_days);
-    let router = nas_api::router_with_privd(
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let router = nas_api::router_with_monitoring(
         env!("CARGO_PKG_VERSION"),
         database.clone(),
         config.privd_socket,
         config.trusted_proxies,
+        nas_api::MonitoringOptions {
+            interval: config.metrics_interval,
+            shutdown: shutdown.clone(),
+        },
     );
     let router = match config.web_dist {
         Some(dist) => router.fallback_service(ServeDir::new(dist)),
@@ -81,7 +86,10 @@ async fn run() -> Result<(), Box<dyn Error>> {
         listener,
         router.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(wait_for_shutdown(terminate))
+    .with_graceful_shutdown(async move {
+        wait_for_shutdown(terminate).await;
+        shutdown.cancel();
+    })
     .await?;
     database.close().await;
     tracing::info!("nasd 已停止");

@@ -244,6 +244,8 @@ pub(crate) async fn events(
         let data = serde_json::to_string(&job).ok()?;
         Some(Ok(Event::default().event("job").data(data)))
     });
+    let stream =
+        futures_util::StreamExt::take_until(stream, state.monitoring.shutdown.cancelled_owned());
     Sse::new(stream).keep_alive(
         KeepAlive::new()
             .interval(Duration::from_secs(15))

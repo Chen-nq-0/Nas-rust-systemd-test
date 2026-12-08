@@ -7,7 +7,7 @@ use axum::{
     extract::{Path as UrlPath, State},
 };
 use nas_protocol::{
-    ServiceStatusResponse, UserSummary,
+    KeyServiceMetrics, KeyServiceState, ServiceStatusResponse, UserSummary,
     privd::{
         PRIVD_MAX_FRAME, PrivdErrorCode, PrivdRequest, PrivdResponse, decode_frame, encode_frame,
         valid_unit_name,
@@ -16,6 +16,8 @@ use nas_protocol::{
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::UnixStream,
+    sync::Mutex,
+    time::Instant,
 };
 
 use crate::{ApiState, error::ApiError};
@@ -46,24 +48,33 @@ pub(crate) async fn service_status(
     let Some(socket) = &state.privd_socket else {
         return Err(ApiError::PrivdUnavailable);
     };
-    let response = query(socket, &PrivdRequest::ServiceStatus { unit: unit.clone() })
-        .await
-        .map_err(|error| {
-            tracing::warn!(error = %error, unit, "特权助手请求失败");
-            ApiError::PrivdUnavailable
-        })?;
+    read_service_status(socket, &unit).await.map(Json)
+}
+
+async fn read_service_status(socket: &Path, unit: &str) -> Result<ServiceStatusResponse, ApiError> {
+    let response = query(
+        socket,
+        &PrivdRequest::ServiceStatus {
+            unit: unit.to_owned(),
+        },
+    )
+    .await
+    .map_err(|error| {
+        tracing::warn!(error = %error, unit, "特权助手请求失败");
+        ApiError::PrivdUnavailable
+    })?;
     match response {
         PrivdResponse::ServiceStatus {
             unit,
             active_state,
             sub_state,
             unit_file_state,
-        } => Ok(Json(ServiceStatusResponse {
+        } => Ok(ServiceStatusResponse {
             unit,
             active_state,
             sub_state,
             unit_file_state,
-        })),
+        }),
         PrivdResponse::Error {
             code: PrivdErrorCode::UnitNotFound,
             ..
@@ -76,6 +87,55 @@ pub(crate) async fn service_status(
             tracing::warn!(unit, "特权助手返回了不匹配的响应");
             Err(ApiError::PrivdUnavailable)
         }
+    }
+}
+
+const KEY_UNITS: [&str; 5] = [
+    "nasd.service",
+    "nas-privd.service",
+    "systemd-networkd.service",
+    "sshd.service",
+    "smb.service",
+];
+const SERVICE_CACHE_TTL: Duration = Duration::from_secs(30);
+const OVERVIEW_UNIT_TIMEOUT: Duration = Duration::from_millis(700);
+
+#[derive(Default)]
+pub(crate) struct ServiceMonitor {
+    cached: Mutex<Option<(Instant, Vec<KeyServiceMetrics>)>>,
+}
+
+impl ServiceMonitor {
+    pub(crate) async fn snapshot(&self, socket: Option<&Path>) -> Vec<KeyServiceMetrics> {
+        let mut cached = self.cached.lock().await;
+        if let Some((sampled, services)) = &*cached
+            && sampled.elapsed() < SERVICE_CACHE_TTL
+        {
+            return services.clone();
+        }
+        let mut services = Vec::with_capacity(KEY_UNITS.len());
+        for unit in KEY_UNITS {
+            let state = if let Some(socket) = socket {
+                match tokio::time::timeout(OVERVIEW_UNIT_TIMEOUT, read_service_status(socket, unit))
+                    .await
+                {
+                    Ok(Ok(status)) if status.unit == unit => KeyServiceState::Known {
+                        active_state: status.active_state,
+                        sub_state: status.sub_state,
+                    },
+                    Ok(Err(ApiError::NotFound)) => KeyServiceState::NotFound,
+                    Ok(_) | Err(_) => KeyServiceState::Unavailable,
+                }
+            } else {
+                KeyServiceState::Unavailable
+            };
+            services.push(KeyServiceMetrics {
+                unit: unit.to_owned(),
+                state,
+            });
+        }
+        *cached = Some((Instant::now(), services.clone()));
+        services
     }
 }
 

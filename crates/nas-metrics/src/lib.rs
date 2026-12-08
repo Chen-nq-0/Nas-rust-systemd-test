@@ -3,7 +3,13 @@
 //! 只读取内核导出的文本文件，不调用外部命令，也不依赖任何系统库。
 //! 解析函数是纯函数，便于用固定样例做单元测试。
 
+mod network;
+mod storage;
+mod temperature;
+
 use std::{fs, io, path::PathBuf};
+
+use nas_protocol::{DiskIo, MountCapacity, NetworkInterfaceMetrics, TemperatureReading};
 
 use thiserror::Error;
 
@@ -53,6 +59,10 @@ pub struct Snapshot {
     pub cpu_usage_percent: Option<f64>,
     pub memory: Memory,
     pub load: Load,
+    pub mounts: Option<Vec<MountCapacity>>,
+    pub disk_io: Option<Vec<DiskIo>>,
+    pub network: Option<Vec<NetworkInterfaceMetrics>>,
+    pub temperatures: Option<Vec<TemperatureReading>>,
 }
 
 /// 串行采集器：保存上一次 CPU 累计值用于计算使用率。
@@ -60,6 +70,8 @@ pub struct Snapshot {
 pub struct Collector {
     proc_root: PathBuf,
     previous: Option<CpuTimes>,
+    disk: storage::DiskSampler,
+    network: network::NetworkSampler,
 }
 
 impl Collector {
@@ -67,11 +79,21 @@ impl Collector {
         Self {
             proc_root: proc_root.into(),
             previous: None,
+            disk: storage::DiskSampler::default(),
+            network: network::NetworkSampler::default(),
         }
     }
 
     pub fn system() -> Self {
         Self::new("/proc")
+    }
+
+    /// 采样窗口开始时只读取累积计数，挂载容量和传感器留到窗口结束后读取。
+    pub fn prime(&mut self) -> Result<(), MetricsError> {
+        self.previous = Some(parse_cpu_times(&self.read("stat")?)?.0);
+        optional("磁盘读写基线", self.disk.sample(&self.proc_root));
+        optional("网卡基线", self.network.sample(&self.proc_root));
+        Ok(())
     }
 
     pub fn collect(&mut self) -> Result<Snapshot, MetricsError> {
@@ -88,6 +110,10 @@ impl Collector {
             cpu_usage_percent: usage,
             memory: parse_meminfo(&self.read("meminfo")?)?,
             load: parse_loadavg(&self.read("loadavg")?)?,
+            mounts: optional("挂载容量", storage::mounts(&self.proc_root)),
+            disk_io: optional("磁盘读写", self.disk.sample(&self.proc_root)),
+            network: optional("网卡", self.network.sample(&self.proc_root)),
+            temperatures: optional("温度", temperature::read()),
         })
     }
 
@@ -97,6 +123,16 @@ impl Collector {
             path: path.display().to_string(),
             source,
         })
+    }
+}
+
+fn optional<T>(label: &str, result: io::Result<T>) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(error) => {
+            tracing::debug!(%error, label, "部分系统指标不可用");
+            None
+        }
     }
 }
 

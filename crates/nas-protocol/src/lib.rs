@@ -18,6 +18,7 @@ pub const JOBS_PATH: &str = "/api/v1/jobs";
 pub const EVENTS_PATH: &str = "/api/v1/events";
 pub const JOB_KIND_DATABASE_OPTIMIZE: &str = "database.optimize";
 pub const SYSTEM_SERVICES_PATH: &str = "/api/v1/system/services";
+pub const SYSTEM_METRICS_EVENTS_PATH: &str = "/api/v1/system/metrics/events";
 pub const SYSTEM_METRICS_PATH: &str = "/api/v1/system/metrics";
 
 pub const SESSION_COOKIE_NAME: &str = "nas_session";
@@ -179,6 +180,61 @@ pub struct PruneAuditResponse {
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MountCapacity {
+    pub mount_point: String,
+    pub filesystem: String,
+    pub source: String,
+    pub total_bytes: u64,
+    pub used_bytes: u64,
+    pub available_bytes: u64,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DiskIo {
+    pub device: String,
+    pub read_bytes_per_second: Option<f64>,
+    pub write_bytes_per_second: Option<f64>,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NetworkInterfaceMetrics {
+    pub name: String,
+    pub operstate: Option<String>,
+    pub carrier: Option<bool>,
+    pub receive_bytes_per_second: Option<f64>,
+    pub transmit_bytes_per_second: Option<f64>,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TemperatureReading {
+    pub sensor: String,
+    pub celsius: f64,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum KeyServiceState {
+    Known {
+        active_state: String,
+        sub_state: String,
+    },
+    NotFound,
+    Unavailable,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyServiceMetrics {
+    pub unit: String,
+    pub state: KeyServiceState,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SystemMetricsResponse {
     pub host_name: String,
@@ -198,6 +254,11 @@ pub struct SystemMetricsResponse {
     pub load_fifteen: f64,
     /// 采集时间，Unix 秒。
     pub collected_at: i64,
+    pub mounts: Option<Vec<MountCapacity>>,
+    pub disk_io: Option<Vec<DiskIo>>,
+    pub network: Option<Vec<NetworkInterfaceMetrics>>,
+    pub temperatures: Option<Vec<TemperatureReading>>,
+    pub services: Vec<KeyServiceMetrics>,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]

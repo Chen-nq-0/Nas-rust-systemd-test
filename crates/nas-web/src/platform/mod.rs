@@ -36,7 +36,9 @@ pub(crate) use jobs::{
     cancel as cancel_job, create_optimize as create_optimize_job, list as list_jobs,
     subscribe as subscribe_jobs, unsubscribe as unsubscribe_jobs,
 };
-pub(crate) use metrics::fetch as fetch_metrics;
+pub(crate) use metrics::{
+    MetricsEvent, MetricsSubscription, fetch as fetch_metrics, set_summary as set_metrics_summary,
+};
 pub(crate) use routing::{current_route, navigate, replace_route};
 
 /// GPUI 的图形初始化在 WASM 启动之后才完成。初始化失败时平台不会运行应用闭包，
@@ -61,6 +63,7 @@ type EventChannel = (
 /// 平台事件：来自 DOM 的路由变化和文件来源，统一交给视图任务处理。
 #[derive(Clone)]
 pub(crate) enum PlatformEvent {
+    Metrics(u64, MetricsEvent),
     RouteChanged,
     File(SelectedFile),
     FileNotice(&'static str),
