@@ -48,6 +48,16 @@ pub(crate) async fn send(
     path: &str,
     body: Option<String>,
 ) -> Result<Response, String> {
+    send_with_headers(method, path, body, Vec::new()).await
+}
+
+/// 需要确认头或 If-Match 的请求。
+pub(crate) async fn send_with_headers(
+    method: &str,
+    path: &str,
+    body: Option<String>,
+    headers: Vec<(&str, String)>,
+) -> Result<Response, String> {
     let window = web_sys::window().ok_or_else(|| "浏览器窗口不可用".to_owned())?;
     let init = RequestInit::new();
     init.set_method(method);
@@ -55,12 +65,25 @@ pub(crate) async fn send(
     init.set_credentials(RequestCredentials::SameOrigin);
     init.set_signal(Some(&AbortSignal::timeout_with_u32(8000)));
     if let Some(body) = body {
-        let headers = Headers::new().map_err(|_| "无法创建请求头".to_owned())?;
-        headers
+        let values = Headers::new().map_err(|_| "无法创建请求头".to_owned())?;
+        values
             .set("Content-Type", "application/json")
             .map_err(|_| "无法设置请求头".to_owned())?;
-        init.set_headers(&headers);
+        for (name, value) in &headers {
+            values
+                .set(name, value)
+                .map_err(|_| "无法设置请求头".to_owned())?;
+        }
+        init.set_headers(&values);
         init.set_body(&JsValue::from_str(&body));
+    } else if !headers.is_empty() {
+        let values = Headers::new().map_err(|_| "无法创建请求头".to_owned())?;
+        for (name, value) in &headers {
+            values
+                .set(name, value)
+                .map_err(|_| "无法设置请求头".to_owned())?;
+        }
+        init.set_headers(&values);
     }
     let value = JsFuture::from(window.fetch_with_str_and_init(path, &init))
         .await

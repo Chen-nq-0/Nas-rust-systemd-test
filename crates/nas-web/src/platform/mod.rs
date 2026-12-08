@@ -153,6 +153,17 @@ pub(crate) enum RowActionKind {
     LinuxUserAskPassword(String),
     LinuxUserConfirmPassword,
     LinuxUserCancelPassword,
+    SharesAskEdit(String),
+    SharesConfirmEdit,
+    SharesCancelEdit,
+    SharesAskAcl(String),
+    SharesAclToggleKind,
+    SharesAclApply,
+    SharesAclRemove,
+    GroupCreate,
+    GroupAskDelete(String),
+    GroupConfirmDelete,
+    GroupCancelDelete,
 }
 
 pub(crate) fn events_sender() -> async_channel::Sender<PlatformEvent> {

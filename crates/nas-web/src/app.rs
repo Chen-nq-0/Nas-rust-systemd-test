@@ -7,10 +7,10 @@ use gpui::{
 use wasm_bindgen::prelude::wasm_bindgen;
 
 use nas_protocol::{
-    AuditEventSummary, AuditOutcome, DiskInfo, FileEntry, FileKind, JobState, JobSummary,
-    LinuxUserStatus, ListOrder, ListSort, MountCapacity, MountRequest, PreviewKind,
-    PreviewResponse, SambaStatusInfo, SessionInfo, ShareSpec, SmartHealth, SystemMetricsResponse,
-    TrashEntry, UserRole, UserSummary,
+    AclPrincipal, AuditEventSummary, AuditOutcome, DiskInfo, FileEntry, FileKind, JobState,
+    JobSummary, LinuxUserStatus, ListOrder, ListSort, MountCapacity, MountRequest, PreviewKind,
+    PreviewResponse, SambaStatusInfo, SessionInfo, SetShareAclRequest, ShareSpec, SmartHealth,
+    SystemMetricsResponse, TrashEntry, UserRole, UserSummary,
 };
 
 use crate::dashboard::{self, MetricHistory};
@@ -241,6 +241,18 @@ struct Prototype {
     share_read_only: bool,
     pending_share_create: Option<ShareSpec>,
     pending_share_delete: Option<String>,
+    shares_revision: String,
+    shares_pending: bool,
+    editing_share: Option<String>,
+    pending_share_edit: Option<ShareSpec>,
+    acl_share: Option<String>,
+    acl_entries: Option<String>,
+    acl_kind_group: bool,
+    acl_principal_field: Entity<TextField>,
+    acl_permissions_field: Entity<TextField>,
+    groups: Vec<nas_protocol::LinuxGroup>,
+    group_field: Entity<TextField>,
+    pending_group_delete: Option<String>,
     pending_user_delete: Option<String>,
     pending_password_user: Option<String>,
     share_name_field: Entity<TextField>,
@@ -504,6 +516,42 @@ impl Prototype {
             share_read_only: true,
             pending_share_create: None,
             pending_share_delete: None,
+            shares_revision: String::new(),
+            shares_pending: false,
+            editing_share: None,
+            pending_share_edit: None,
+            acl_share: None,
+            acl_entries: None,
+            acl_kind_group: false,
+            acl_principal_field: cx.new(|cx| {
+                TextField::with_options(
+                    "用户或组名",
+                    "nas-shares-acl-name",
+                    false,
+                    Some("nas-box-shares-acl-name"),
+                    cx,
+                )
+            }),
+            acl_permissions_field: cx.new(|cx| {
+                TextField::with_options(
+                    "权限，例如 rwx 或 r-x",
+                    "nas-shares-acl-perms",
+                    false,
+                    Some("nas-box-shares-acl-perms"),
+                    cx,
+                )
+            }),
+            groups: Vec::new(),
+            group_field: cx.new(|cx| {
+                TextField::with_options(
+                    "共享组名，例如 nas-smb-media",
+                    "nas-shares-group",
+                    false,
+                    Some("nas-box-shares-group"),
+                    cx,
+                )
+            }),
+            pending_group_delete: None,
             pending_user_delete: None,
             pending_password_user: None,
             share_name_field: cx.new(|cx| {
@@ -1033,6 +1081,26 @@ impl Prototype {
             RowActionKind::SharesAskDelete(name) => self.shares_ask_delete(name, cx),
             RowActionKind::SharesConfirmDelete => self.shares_confirm_delete(cx),
             RowActionKind::SharesCancelDelete => self.shares_cancel_delete(cx),
+            RowActionKind::SharesAskEdit(name) => self.shares_ask_edit(name, cx),
+            RowActionKind::SharesConfirmEdit => self.shares_confirm_edit(cx),
+            RowActionKind::SharesCancelEdit => self.shares_cancel_edit(cx),
+            RowActionKind::SharesAskAcl(name) => self.shares_ask_acl(name, cx),
+            RowActionKind::SharesAclToggleKind => {
+                self.acl_kind_group = !self.acl_kind_group;
+                cx.notify();
+            }
+            RowActionKind::SharesAclApply => self.shares_acl_change(true, cx),
+            RowActionKind::SharesAclRemove => self.shares_acl_change(false, cx),
+            RowActionKind::GroupCreate => self.group_create(cx),
+            RowActionKind::GroupAskDelete(name) => {
+                self.pending_group_delete = Some(name.clone());
+                self.share_note(format!("准备删除共享组 {name}，请再次确认。"), cx);
+            }
+            RowActionKind::GroupConfirmDelete => self.group_confirm_delete(cx),
+            RowActionKind::GroupCancelDelete => {
+                self.pending_group_delete = None;
+                cx.notify();
+            }
             RowActionKind::LinuxUserCreate => self.linux_user_create(cx),
             RowActionKind::LinuxUserToggleLock { name, locked } => {
                 self.linux_user_toggle_lock(name, locked, cx)
@@ -3924,6 +3992,8 @@ impl Prototype {
                     Ok(body) => {
                         view.shares = body.shares;
                         view.samba_status = Some(body.samba);
+                        view.shares_revision = body.revision;
+                        view.shares_pending = body.pending;
                     }
                     Err(error) => {
                         let message = format!("无法读取共享配置。{error}");
@@ -3934,6 +4004,7 @@ impl Prototype {
                 match users {
                     Ok(body) => {
                         view.linux_users = body.users;
+                        view.groups = body.groups;
                         view.samba_status = Some(body.samba);
                     }
                     Err(error) => {
@@ -4030,8 +4101,9 @@ impl Prototype {
             return;
         };
         self.pending_share_delete = None;
+        let revision = self.shares_revision.clone();
         cx.spawn(async move |this, cx| {
-            let result = shares_api::delete_share(&name).await;
+            let result = shares_api::delete_share(&name, &revision).await;
             let _ = this.update(cx, |view, cx| {
                 match result {
                     Ok(()) => {
@@ -4039,6 +4111,189 @@ impl Prototype {
                         view.refresh_shares(cx);
                     }
                     Err(error) => view.share_error(format!("删除共享失败。{error}"), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn shares_ask_edit(&mut self, name: String, cx: &mut Context<Self>) {
+        let Some(share) = self.shares.iter().find(|share| share.name == name).cloned() else {
+            self.share_error("共享不存在，请刷新。".to_owned(), cx);
+            return;
+        };
+        self.pending_share_create = None;
+        self.pending_share_delete = None;
+        self.pending_share_edit = Some(share.clone());
+        self.editing_share = Some(share.name.clone());
+        self.share_read_only = share.read_only;
+        self.share_name_field
+            .update(cx, |field, cx| field.set_text(share.name.clone(), cx));
+        self.share_path_field
+            .update(cx, |field, cx| field.set_text(share.path.clone(), cx));
+        self.share_note(
+            format!(
+                "正在编辑 {}。修改字段后点击「保存修改」，会再次确认。",
+                share.name
+            ),
+            cx,
+        );
+    }
+
+    fn shares_confirm_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(name) = self.editing_share.clone() else {
+            return;
+        };
+        let Some(previous) = self.pending_share_edit.clone() else {
+            self.share_note("请先修改字段并点击「保存修改」。".to_owned(), cx);
+            return;
+        };
+        let spec = ShareSpec {
+            name: name.clone(),
+            path: self.share_path_field.read(cx).text().trim().to_owned(),
+            read_only: self.share_read_only,
+            valid_users: previous.valid_users.clone(),
+            valid_groups: previous.valid_groups.clone(),
+            create_mask: previous.create_mask.clone(),
+            browseable: previous.browseable,
+        };
+        if let Err(message) = nas_shares::validate(&spec) {
+            self.share_error(message.to_owned(), cx);
+            return;
+        }
+        let revision = self.shares_revision.clone();
+        self.pending_share_edit = None;
+        cx.spawn(async move |this, cx| {
+            let result = shares_api::update_share(&name, &spec, &revision).await;
+            let _ = this.update(cx, |view, cx| match result {
+                Ok(updated) => {
+                    view.editing_share = None;
+                    view.share_name_field
+                        .update(cx, |field, cx| field.set_text(String::new(), cx));
+                    view.share_path_field
+                        .update(cx, |field, cx| field.set_text(String::new(), cx));
+                    view.share_note(format!("已更新共享 {}。", updated.name), cx);
+                    view.refresh_shares(cx);
+                }
+                Err(error) => view.share_error(format!("更新共享失败。{error}"), cx),
+            });
+        })
+        .detach();
+    }
+
+    fn shares_cancel_edit(&mut self, cx: &mut Context<Self>) {
+        self.editing_share = None;
+        self.pending_share_edit = None;
+        self.share_name_field
+            .update(cx, |field, cx| field.set_text(String::new(), cx));
+        self.share_path_field
+            .update(cx, |field, cx| field.set_text(String::new(), cx));
+        self.share_note("已取消编辑。".to_owned(), cx);
+    }
+
+    fn shares_ask_acl(&mut self, name: String, cx: &mut Context<Self>) {
+        self.acl_share = Some(name.clone());
+        self.acl_entries = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = shares_api::share_acl(&name).await;
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok(acl) => {
+                        view.acl_entries = Some(acl.entries);
+                        view.share_note(format!("已读取 {name} 的目录 ACL。"), cx);
+                    }
+                    Err(error) => view.share_error(format!("读取 ACL 失败。{error}"), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn shares_acl_change(&mut self, apply: bool, cx: &mut Context<Self>) {
+        let Some(name) = self.acl_share.clone() else {
+            return;
+        };
+        let principal = self.acl_principal_field.read(cx).text().trim().to_owned();
+        let permissions = self.acl_permissions_field.read(cx).text().trim().to_owned();
+        if principal.is_empty() {
+            self.share_error("请填写 ACL 用户或组名。".to_owned(), cx);
+            return;
+        }
+        let request = SetShareAclRequest {
+            kind: if self.acl_kind_group {
+                AclPrincipal::Group
+            } else {
+                AclPrincipal::User
+            },
+            name: principal,
+            permissions: if apply { Some(permissions) } else { None },
+        };
+        cx.spawn(async move |this, cx| {
+            let result = shares_api::set_share_acl(&name, &request).await;
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok(acl) => {
+                        view.acl_entries = Some(acl.entries);
+                        view.share_note(
+                            format!(
+                                "已更新 {name} 的目录 ACL（{}）。",
+                                if apply { "设置" } else { "移除" }
+                            ),
+                            cx,
+                        );
+                    }
+                    Err(error) => view.share_error(format!("更新 ACL 失败。{error}"), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn group_create(&mut self, cx: &mut Context<Self>) {
+        let name = self.group_field.read(cx).text().trim().to_owned();
+        if !nas_users::valid_managed_group_name(&name) {
+            self.share_error(
+                "共享组名必须以 nas-smb- 开头，后接小写字母或数字。".to_owned(),
+                cx,
+            );
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let result = shares_api::create_group(&name).await;
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok(()) => {
+                        view.group_field
+                            .update(cx, |field, cx| field.set_text(String::new(), cx));
+                        view.share_note(format!("已创建共享组 {name}。"), cx);
+                        view.refresh_shares(cx);
+                    }
+                    Err(error) => view.share_error(format!("创建共享组失败。{error}"), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn group_confirm_delete(&mut self, cx: &mut Context<Self>) {
+        let Some(name) = self.pending_group_delete.clone() else {
+            return;
+        };
+        self.pending_group_delete = None;
+        cx.spawn(async move |this, cx| {
+            let result = shares_api::delete_group(&name).await;
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok(()) => {
+                        view.share_note(format!("已删除共享组 {name}。"), cx);
+                        view.refresh_shares(cx);
+                    }
+                    Err(error) => view.share_error(format!("删除共享组失败。{error}"), cx),
                 }
                 cx.notify();
             });
@@ -4217,8 +4472,78 @@ impl Prototype {
                 RowActionKind::SharesCancelDelete,
             ));
         }
+        if self.editing_share.is_some() {
+            actions.push((
+                "shares-edit-save".to_owned(),
+                "保存修改".to_owned(),
+                RowActionKind::SharesConfirmEdit,
+            ));
+            actions.push((
+                "shares-edit-cancel".to_owned(),
+                "取消编辑".to_owned(),
+                RowActionKind::SharesCancelEdit,
+            ));
+        }
+        if self.acl_share.is_some() {
+            actions.push((
+                "shares-acl-kind".to_owned(),
+                if self.acl_kind_group {
+                    "主体：组"
+                } else {
+                    "主体：用户"
+                }
+                .to_owned(),
+                RowActionKind::SharesAclToggleKind,
+            ));
+            actions.push((
+                "shares-acl-apply".to_owned(),
+                "设置权限".to_owned(),
+                RowActionKind::SharesAclApply,
+            ));
+            actions.push((
+                "shares-acl-remove".to_owned(),
+                "移除条目".to_owned(),
+                RowActionKind::SharesAclRemove,
+            ));
+        }
+        if admin {
+            actions.push((
+                "shares-group-create".to_owned(),
+                "创建共享组".to_owned(),
+                RowActionKind::GroupCreate,
+            ));
+            for (index, group) in self.groups.iter().enumerate() {
+                actions.push((
+                    format!("shares-group-{index}-delete"),
+                    format!("删除共享组 {}", group.name),
+                    RowActionKind::GroupAskDelete(group.name.clone()),
+                ));
+            }
+            if self.pending_group_delete.is_some() {
+                actions.push((
+                    "shares-group-confirm".to_owned(),
+                    "确认删除组".to_owned(),
+                    RowActionKind::GroupConfirmDelete,
+                ));
+                actions.push((
+                    "shares-group-cancel".to_owned(),
+                    "取消删除组".to_owned(),
+                    RowActionKind::GroupCancelDelete,
+                ));
+            }
+        }
         for (index, share) in self.shares.iter().enumerate() {
             if admin {
+                actions.push((
+                    format!("shares-{index}-edit"),
+                    format!("编辑共享 {}", share.name),
+                    RowActionKind::SharesAskEdit(share.name.clone()),
+                ));
+                actions.push((
+                    format!("shares-{index}-acl"),
+                    format!("管理 {} 的权限", share.name),
+                    RowActionKind::SharesAskAcl(share.name.clone()),
+                ));
                 actions.push((
                     format!("shares-{index}-delete"),
                     format!("删除共享 {}", share.name),
@@ -4337,11 +4662,22 @@ impl Prototype {
                     },
                 ));
             if admin {
-                row = row.child(row_button(
-                    format!("shares-{index}-delete"),
-                    "删除".to_owned(),
-                    RowActionKind::SharesAskDelete(share.name.clone()),
-                ));
+                row = row
+                    .child(row_button(
+                        format!("shares-{index}-edit"),
+                        "编辑".to_owned(),
+                        RowActionKind::SharesAskEdit(share.name.clone()),
+                    ))
+                    .child(row_button(
+                        format!("shares-{index}-acl"),
+                        "权限".to_owned(),
+                        RowActionKind::SharesAskAcl(share.name.clone()),
+                    ))
+                    .child(row_button(
+                        format!("shares-{index}-delete"),
+                        "删除".to_owned(),
+                        RowActionKind::SharesAskDelete(share.name.clone()),
+                    ));
             }
             share_rows = share_rows.child(row);
         }
@@ -4491,6 +4827,167 @@ impl Prototype {
             );
         }
 
+        let mut share_admin = div().w_full().flex().flex_col().gap_2();
+        if self.shares_pending {
+            share_admin =
+                share_admin.child(div().text_sm().text_color(rgb(0x8d3b29)).child(
+                    "上一次共享变更结果未确认：列表是最后一次成功应用的状态，可重试原操作。",
+                ));
+        }
+        if let Some(name) = &self.editing_share {
+            share_admin = share_admin
+                .child(div().text_size(px(13.)).child(format!("编辑共享 {name}")))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(self.share_name_field.clone())
+                        .child(self.share_path_field.clone())
+                        .child(row_button(
+                            "shares-readonly".to_owned(),
+                            format!("只读：{}", if self.share_read_only { "是" } else { "否" }),
+                            RowActionKind::SharesToggleReadOnly,
+                        ))
+                        .child(row_button(
+                            "shares-edit-save".to_owned(),
+                            "保存修改".to_owned(),
+                            RowActionKind::SharesConfirmEdit,
+                        ))
+                        .child(row_button(
+                            "shares-edit-cancel".to_owned(),
+                            "取消编辑".to_owned(),
+                            RowActionKind::SharesCancelEdit,
+                        )),
+                );
+        }
+        if let Some(name) = &self.acl_share {
+            share_admin = share_admin
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .child(format!("共享根目录 ACL · {name}")),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(shell::MUTED))
+                        .child("非递归，仅共享根目录；共享根必须由 root 拥有且其他用户不可写。"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(row_button(
+                            "shares-acl-kind".to_owned(),
+                            if self.acl_kind_group {
+                                "主体：组".to_owned()
+                            } else {
+                                "主体：用户".to_owned()
+                            },
+                            RowActionKind::SharesAclToggleKind,
+                        ))
+                        .child(self.acl_principal_field.clone())
+                        .child(self.acl_permissions_field.clone())
+                        .child(row_button(
+                            "shares-acl-apply".to_owned(),
+                            "设置权限".to_owned(),
+                            RowActionKind::SharesAclApply,
+                        ))
+                        .child(row_button(
+                            "shares-acl-remove".to_owned(),
+                            "移除条目".to_owned(),
+                            RowActionKind::SharesAclRemove,
+                        )),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .p(px(12.))
+                        .bg(rgb(shell::PANEL))
+                        .border_1()
+                        .border_color(rgb(shell::BORDER))
+                        .text_size(px(12.))
+                        .child(
+                            self.acl_entries
+                                .clone()
+                                .unwrap_or_else(|| "正在读取 ACL…".to_owned()),
+                        ),
+                );
+        }
+
+        let mut group_section = div().w_full().flex().flex_col().gap_2();
+        if admin {
+            group_section = group_section
+                .child(div().text_size(px(14.)).child("共享组"))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(self.group_field.clone())
+                        .child(row_button(
+                            "shares-group-create".to_owned(),
+                            "创建共享组".to_owned(),
+                            RowActionKind::GroupCreate,
+                        )),
+                );
+            for (index, group) in self.groups.iter().enumerate() {
+                let row = div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .p(px(10.))
+                    .border_1()
+                    .border_color(rgb(shell::BORDER))
+                    .bg(rgb(shell::PANEL))
+                    .child(
+                        div()
+                            .min_w(px(160.))
+                            .flex_1()
+                            .text_size(px(13.))
+                            .child(format!(
+                                "{} · GID {} · {} 名成员",
+                                group.name,
+                                group.gid,
+                                group.members.len()
+                            )),
+                    )
+                    .child(row_button(
+                        format!("shares-group-{index}-delete"),
+                        "删除组".to_owned(),
+                        RowActionKind::GroupAskDelete(group.name.clone()),
+                    ));
+                group_section = group_section.child(row);
+            }
+            if let Some(name) = &self.pending_group_delete {
+                group_section = group_section.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().text_sm().child(format!("确认删除共享组 {name}？")))
+                        .child(row_button(
+                            "shares-group-confirm".to_owned(),
+                            "确认删除组".to_owned(),
+                            RowActionKind::GroupConfirmDelete,
+                        ))
+                        .child(row_button(
+                            "shares-group-cancel".to_owned(),
+                            "取消".to_owned(),
+                            RowActionKind::GroupCancelDelete,
+                        )),
+                );
+            }
+        }
+
         let mut user_form = div().w_full().flex().flex_col().gap_2();
         if admin {
             user_form = user_form
@@ -4609,6 +5106,8 @@ impl Prototype {
             .child(div().text_size(px(14.)).child("Samba 共享"))
             .child(share_rows)
             .child(share_form)
+            .child(share_admin)
+            .child(group_section)
             .child(div().text_size(px(14.)).child("Linux 用户与 SMB 密码"))
             .child(user_rows)
             .child(user_form)
