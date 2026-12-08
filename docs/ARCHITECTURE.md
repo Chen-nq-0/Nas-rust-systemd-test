@@ -47,7 +47,7 @@ nas-privd (root, narrow capability surface)
 
 Linux base:
 Arch Linux · systemd · XFS · systemd-networkd · OpenSSH
-Samba · NFS · Docker/Compose · nftables · smartmontools · nvme-cli
+Samba · NFS · nftables · smartmontools · nvme-cli
 ```
 
 ## 3. 进程边界
@@ -87,7 +87,7 @@ Samba · NFS · Docker/Compose · nftables · smartmontools · nvme-cli
 -   `nas-network`：networkd、网卡、路由、防火墙及网络服务适配。
 -   `nas-system`：systemd、主机信息、指标和日志。
 -   `nas-shares`：Samba/NFS 配置与状态适配。
--   `nas-apps`：Docker/Compose 项目管理。
+-   `nas-apps`：不实现（M7 应用中心已取消，见 DECISIONS D022）。
 -   `nas-jobs`：后台任务队列、进度和调度。
 -   `nas-audit`：安全审计事件。
 -   `nas-privd`：root 特权助手。

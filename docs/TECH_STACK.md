@@ -36,7 +36,7 @@ mise 是项目唯一的语言环境和开发工具版本管理入口。
 -   不要为了前端引入 Node.js 工具链。
 
 pacman
-仅负责系统层依赖，例如系统头文件、原生库、systemd、Samba、Docker、smartmontools、nvme-cli
+仅负责系统层依赖，例如系统头文件、原生库、systemd、Samba、smartmontools、nvme-cli
 等。
 
 ## 3. 前端：GPUI Web
@@ -320,13 +320,13 @@ Remove-Item Env:NAS_CHROME_FLAGS
   基础工具          GNU Coreutils
   SMB               Samba
   NFS               Linux NFS 服务
-  容器              Docker Engine + Compose
+  容器              已取消（M7 不实现，不使用 Docker/Compose）
   防火墙            nftables
   SATA/SAS 健康     smartmontools
   NVMe 健康         nvme-cli
   数据库            SQLite
 
-不要自行实现 SMB、NFS、SSH、容器运行时或 Linux 文件系统。
+不要自行实现 SMB、NFS、SSH 或 Linux 文件系统；不引入容器运行时。
 
 ## 6. 前端交互约束
 
