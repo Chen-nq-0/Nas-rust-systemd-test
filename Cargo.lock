@@ -3093,7 +3093,9 @@ name = "nas-privd"
 version = "0.1.0"
 dependencies = [
  "nas-protocol",
+ "nas-shares",
  "nas-storage",
+ "nas-users",
  "serde_json",
  "tokio",
  "tracing",

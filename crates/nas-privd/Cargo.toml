@@ -12,3 +12,6 @@ tracing.workspace = true
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 
 nas-storage.workspace = true
+
+nas-shares.workspace = true
+nas-users.workspace = true
