@@ -244,7 +244,7 @@ M8、M9 不变。
   M8     已完成   2026-12-08 只读网络中心、候选事务与自动回滚（netns 验收）；正式服务已部署后续构建（见部署状态）
   M9     已完成   2026-12-08 设计令牌与主题、通知中心、任务/审计/日志、运维与安全文档、6 分钟压力与重启验收；TLS 与多天长期运行待部署后验证
 
-### 部署状态（2026-12-08 15:10 实际核对）
+### 部署状态（2026-12-08 19:20 实际核对）
 
 - **2026-12-08 14:36 首次部署 M6（`72646c9`，M6 + M8 只读块）**：备份
   `/var/backups/rust-nas/20261208-143526-m6-deploy`；`nasd` sha256
@@ -271,3 +271,26 @@ M8、M9 不变。
 - 当前正式服务包含 M8 全部、M9、macOS 风格界面与统一动效（页面转场、侧栏滑动、卡片 stagger、
   数字滚动、柱状生长、骨架高光、Toast、执行脉冲、减少动效降级）；`nasd` sha256 `ef32303a…`、
   `nas-privd` `7bf192e3…`。后续升级仍需用户明确授权，并按里程碑部署。
+
+- **2026-12-08 18:29 部署 `f68ad86`（第二批动效 + 移动端字段切换修复）**：备份
+  `/var/backups/rust-nas/20261208-182957-f68ad86`；前端 index.html sha256
+  `352dd1106962a4b05f5f996689038368c276579efdf1f6d5372c390f691c7baf`，
+  wasm `nas-web-c0c67dd1d703aa2d_bg.wasm`（18:29 落地 `/usr/share/rust-nas/web/`）；
+  `_sqlx_migrations` **6 条**（备份 `migrations-before.txt` 记录为 6，部署未新增迁移）；
+  `nasd` sha256 `ecf7edfb934f3dccbf3d766fe0c97da026081b3184b1551ae3eb435d63420c42`，
+  `nas-privd` sha256 `7bf192e3b0d0e236c43d85d1f1967c22a816b2e7d3c85f5ae758742bafe508d0`；
+  服务于 18:30 启动，active + enabled；无回滚。
+  该次备份的 `web/` 保存的是**部署前**的 `nas-web-214762a40c0cf3a2_bg.wasm`，
+  即 `f68ad86` 只改动前端（`index.html`/`app.rs`/`dashboard.rs`/`motion.rs`/
+  `platform/mod.rs`），后端二进制与 `f68ad86` 之前一致。
+- **2026-12-08 19:01 补 `AF_NETLINK` 修复网络页 503**（代码提交 `539da60`，见 D026）：
+  备份 `/var/backups/rust-nas/20261208-190145-af-netlink`；仅替换
+  `/etc/systemd/system/nasd.service` 的 `RestrictAddressFamilies`
+  （`AF_UNIX AF_INET AF_INET6` → `AF_UNIX AF_INET AF_INET6 AF_NETLINK`）并重启，
+  **二进制与前端未变**。修复后匿名 `GET /api/v1/network/overview` 返回 **401**（此前 503），
+  登录后返回 200 且含真实网卡数据。
+- 截至 2026-12-08 19:20 实测：8080 仍下发 index.html `352dd110…` 与
+  `nas-web-c0c67dd1d703aa2d_bg.wasm`，`nasd`/`nas-privd` sha256 同上；
+  `systemctl show nasd -p RestrictAddressFamilies` = `AF_INET AF_INET6 AF_NETLINK AF_UNIX`；
+  `systemctl is-active nasd` = active、`is-enabled` = enabled；`_sqlx_migrations` 6 条。
+  后续升级仍需用户明确授权，并按里程碑部署。

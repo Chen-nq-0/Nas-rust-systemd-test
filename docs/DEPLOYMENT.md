@@ -11,7 +11,7 @@
 - [ ] 记录当前版本：`systemctl show nasd.service -p ActiveState -p ExecStart`、
       `sha256sum /usr/lib/rust-nas/nasd /usr/lib/rust-nas/nas-privd`、前端 wasm 文件名与
       `curl /api/v1/openapi.json` 的路径列表；基线应包含 `/network/overview`，不含 `/network/networkd`。
-      若与 2026-12-08 15:10 记录不一致，先停止并报告差异。
+      若与本文 §12「2026-12-08 19:20 实测」记录不一致，先停止并报告差异。
 - [ ] 确认工作区干净且 `origin/main` 等于批准部署的提交：`git status --porcelain`、`git log --oneline -1`。
 - [ ] 重新构建并记录摘要（不要在部署时使用来历不明的二进制）：
       `mise run check && mise run release`，保存 `sha256sum target/release/nasd target/release/nas-privd`
@@ -121,7 +121,8 @@ sudo systemctl start nas-privd nasd
       只有在数据库损坏时才恢复 `$backup/nasd.sqlite3`，并明确告知会丢失升级后的会话与审计。
 - [ ] `/data/files` 与 `/data/mnt` 保留：前者是用户数据，后者是挂载根目录。
       仅当 `/data/mnt` 下没有挂载时才可删除。
-- [ ] 回滚后核对 `/usr/lib/rust-nas` 摘要等于备份记录，wasm 文件名回到备份中的版本（当前基线为 `nas-web-983f0cf64cf59005_bg.wasm`）。
+- [ ] 回滚后核对 `/usr/lib/rust-nas` 摘要等于备份记录，wasm 文件名回到备份中的版本（当前线上基线为 `nas-web-c0c67dd1d703aa2d_bg.wasm`，
+      以 `curl -s http://<host>:8080/ | sha256sum` 与备份 `web/index.html` 的摘要为准）。
 - [ ] `curl /api/v1/health` 200，登录与概览页正常。
 
 ## 6. 回滚触发条件
@@ -219,6 +220,31 @@ sudo rm -rf /usr/lib/rust-nas /usr/share/rust-nas
 - 该构建包含 M8 全部/M9/macOS UI/动效，并包含网络写路由（匿名 401，管理员 + 二次确认 + 审计 + 回滚）。
 - 若正式环境要求永久只读，需部署带 `NASD_NETWORK_WRITE=0`（release 默认关闭）的构建并确认写路由 404；
   在完成前不得声称写路径不存在。
+
+### 2026-12-08 18:29 部署 `f68ad86`（第二批动效 + 移动端字段切换修复）
+
+- 提交：`f68ad86`（只改动前端：`index.html` / `app.rs` / `dashboard.rs` / `motion.rs` / `platform/mod.rs`）。
+- 备份：`/var/backups/rust-nas/20261208-182957-f68ad86`（含部署前的 `web/`、二进制、unit 与 `nasd.sqlite3`）。
+- 前端：index.html sha256 `352dd1106962a4b05f5f996689038368c276579efdf1f6d5372c390f691c7baf`；
+  wasm `nas-web-c0c67dd1d703aa2d_bg.wasm`（18:29 落地 `/usr/share/rust-nas/web/`）。
+- 迁移：`_sqlx_migrations` **6 条**；备份 `migrations-before.txt` 记录为 6，本次未新增迁移。
+- `nasd` sha256：`ecf7edfb934f3dccbf3d766fe0c97da026081b3184b1551ae3eb435d63420c42`。
+- `nas-privd` sha256：`7bf192e3b0d0e236c43d85d1f1967c22a816b2e7d3c85f5ae758742bafe508d0`。
+- 核验：服务 18:30 启动，active + enabled；8080 下发 index.html 与 wasm 同上；无回滚。
+- 注：该次备份 `web/` 内的 `nas-web-214762a40c0cf3a2_bg.wasm` 是**部署前**版本，
+  不要据此判断线上当前构建；判断线上版本请用 `curl -s http://<host>:8080/ | sha256sum`
+  与干净 worktree 构建的 `dist/index.html` 比对，不要只看 wasm 文件名。
+
+### 2026-12-08 19:01 补 `AF_NETLINK` 修复网络页 503
+
+- 提交：`539da60`（unit 模板 + D026 + 部署清单 + 安全审查）。
+- 备份：`/var/backups/rust-nas/20261208-190145-af-netlink`（改动前的 `nasd.service`）。
+- 变更：仅 `/etc/systemd/system/nasd.service` 的
+  `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6` → `AF_UNIX AF_INET AF_INET6 AF_NETLINK`，随后重启 `nasd`。
+  **二进制、前端与数据库均未改动**（`nasd` sha256 仍为 `ecf7edfb…`）。
+- 核验：匿名 `GET /api/v1/network/overview` 由 **503** 变为 **401**；登录后返回 200 且含真实网卡数据。
+  `systemctl show nasd -p RestrictAddressFamilies` = `AF_INET AF_INET6 AF_NETLINK AF_UNIX`。
+- 回滚：无（未触发）。回滚方法见 D026 与 §11：恢复备份中的 `nasd.service` 后 `systemctl daemon-reload && systemctl restart nasd`。
 
 ### 记录模板（下次部署）
 
