@@ -158,6 +158,8 @@ Arch Linux x86_64 NAS 已使用项目配置验收 Rust 和 Cargo 1.100.0、rustf
 
 ## M6：用户、权限与共享
 
+2026-12-08 已完成设计（[设计](SHARES.md)）。实现阻塞：NAS 尚未安装 samba，安装需要用户在主机执行 `sudo pacman -S --needed samba`（Agent 无免密 sudo）。
+
 任务：
 
 -   本地用户和用户组管理。
