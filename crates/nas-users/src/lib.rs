@@ -4,6 +4,10 @@
 
 use std::collections::BTreeMap;
 
+pub const MANAGED_COMMENT: &str = "Rust NAS SMB account";
+pub const NOLOGIN: &str = "/usr/bin/nologin";
+pub const MANAGED_GROUP_PREFIX: &str = "nas-smb-";
+
 /// 禁止通过面板创建或修改的账号名。
 pub const RESERVED_USERS: [&str; 12] = [
     "root",
@@ -33,6 +37,13 @@ pub fn valid_group_name(name: &str) -> bool {
     valid_account_name(name) && !RESERVED_GROUPS.contains(&name)
 }
 
+pub fn valid_managed_group_name(name: &str) -> bool {
+    valid_group_name(name)
+        && name
+            .strip_prefix(MANAGED_GROUP_PREFIX)
+            .is_some_and(valid_account_name)
+}
+
 fn valid_account_name(name: &str) -> bool {
     if name.is_empty() || name.len() > 32 {
         return false;
@@ -54,10 +65,7 @@ fn valid_account_name(name: &str) -> bool {
 /// SMB 密码：8–128 个字符，不允许 NUL、换行和回车（它们会破坏 stdin 协议）。
 pub fn valid_password(password: &str) -> bool {
     let length = password.chars().count();
-    (8..=128).contains(&length)
-        && !password
-            .chars()
-            .any(|character| matches!(character, '\0' | '\n' | '\r'))
+    (8..=128).contains(&length) && !password.chars().any(char::is_control)
 }
 
 /// `/etc/passwd` 中的普通用户。
@@ -68,6 +76,37 @@ pub struct LinuxUser {
     pub gid: u32,
     pub home: String,
     pub shell: String,
+    pub comment: String,
+}
+
+impl LinuxUser {
+    pub fn managed(&self) -> bool {
+        self.comment == MANAGED_COMMENT && self.shell == NOLOGIN && valid_user_name(&self.name)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct LocalGroup {
+    pub name: String,
+    pub gid: u32,
+    pub members: Vec<String>,
+}
+
+pub fn parse_group(data: &str) -> Vec<LocalGroup> {
+    data.lines()
+        .filter_map(|line| {
+            let mut fields = line.split(':');
+            let name = fields.next()?.to_owned();
+            let gid = fields.nth(1)?.parse().ok()?;
+            let members = fields
+                .next()?
+                .split(',')
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+                .collect();
+            Some(LocalGroup { name, gid, members })
+        })
+        .collect()
 }
 
 /// 解析 `/etc/passwd`，只保留 UID 1000–60000 的普通用户。
@@ -88,6 +127,7 @@ pub fn parse_passwd(data: &str) -> Vec<LinuxUser> {
                 gid: fields[3].parse().ok()?,
                 home: fields[5].to_owned(),
                 shell: fields[6].to_owned(),
+                comment: fields[4].to_owned(),
             })
         })
         .collect()
@@ -107,6 +147,27 @@ pub fn parse_shadow_locked(data: &str) -> BTreeMap<String, bool> {
             Some((name.to_owned(), locked))
         })
         .collect()
+}
+
+/// 解析 `pdbedit -L -v` 的账号与禁用标记：`Account Flags` 含 `D` 表示禁用。
+pub fn parse_pdbedit_flags(data: &str) -> BTreeMap<String, bool> {
+    let mut users = BTreeMap::new();
+    let mut current: Option<String> = None;
+    for line in data.lines() {
+        let line = line.trim();
+        if let Some(value) = line.strip_prefix("Unix username:") {
+            let name = value.trim();
+            if !name.is_empty() {
+                users.insert(name.to_owned(), false);
+                current = Some(name.to_owned());
+            }
+        } else if let Some(value) = line.strip_prefix("Account Flags:")
+            && let Some(name) = &current
+        {
+            users.insert(name.clone(), value.contains('D'));
+        }
+    }
+    users
 }
 
 /// 解析 `pdbedit -L` 的输出，返回 Samba 账号名。
@@ -171,6 +232,21 @@ mod tests {
     }
 
     #[test]
+    fn account_marker_and_shell_are_both_required_for_management() {
+        let data = "media:x:1234:1234:Rust NAS SMB account:/home/media:/usr/bin/nologin\n\
+                    admin:x:1235:1235:Rust NAS SMB account:/home/admin:/usr/bin/bash\n\
+                    local:x:1236:1236::/home/local:/usr/bin/nologin\n";
+        let users = parse_passwd(data);
+        assert_eq!(users.iter().filter(|user| user.managed()).count(), 1);
+        assert!(users[0].managed());
+        assert!(valid_managed_group_name("nas-smb-media"));
+        assert!(!valid_managed_group_name("wheel"));
+        let groups = parse_group("nas-smb-media:x:1400:media,guest\nusers:x:984:\n");
+        assert_eq!(groups[0].gid, 1400);
+        assert_eq!(groups[0].members, ["media", "guest"]);
+    }
+
+    #[test]
     fn shadow_and_pdbedit_parsing_are_tolerant() {
         let shadow = "root:!:19000::::::\n\
                       alice:!:19000:0:99999:7:::\n\
@@ -182,5 +258,13 @@ mod tests {
 
         let pdbedit = "alice:1000:Alice\n\nbob:1001:Bob\n";
         assert_eq!(parse_pdbedit(pdbedit), vec!["alice", "bob"]);
+
+        let verbose = "Unix username:        alice\n\
+                       Account Flags:        [DU         ]\n\
+                       Unix username:        bob\n\
+                       Account Flags:        [U          ]\n";
+        let flags = parse_pdbedit_flags(verbose);
+        assert_eq!(flags.get("alice"), Some(&true));
+        assert_eq!(flags.get("bob"), Some(&false));
     }
 }

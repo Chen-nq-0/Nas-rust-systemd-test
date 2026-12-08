@@ -1,0 +1,14 @@
+[global]
+   server string = Rust NAS
+   workgroup = WORKGROUP
+   security = user
+   server role = standalone server
+   map to guest = never
+   disable netbios = yes
+   smb ports = 445
+   # 默认只监听本机。启用局域网访问时由管理员填写 NAS 的 LAN 接口名。
+   interfaces = lo
+   bind interfaces only = yes
+   log file = /var/log/samba/log.%m
+   max log size = 1000
+   include = /etc/samba/rust-nas.conf

@@ -148,6 +148,7 @@ pub(crate) fn map_privd_error(code: PrivdErrorCode, message: String) -> ApiError
         PrivdErrorCode::UserNotFound | PrivdErrorCode::UnitNotFound => ApiError::NotFound,
         PrivdErrorCode::UserExists => ApiError::ConflictMessage(message),
         PrivdErrorCode::SambaUnavailable => ApiError::SambaUnavailable,
+        PrivdErrorCode::ApplyUncertain => ApiError::ShareApplyPending,
         PrivdErrorCode::MountFailed
         | PrivdErrorCode::NotMounted
         | PrivdErrorCode::ConfigInvalid
@@ -160,7 +161,15 @@ pub(crate) fn map_privd_error(code: PrivdErrorCode, message: String) -> ApiError
 }
 
 pub(crate) async fn query(socket: &Path, request: &PrivdRequest) -> Result<PrivdResponse, String> {
-    tokio::time::timeout(PRIVD_TIMEOUT, async {
+    query_with_timeout(socket, request, PRIVD_TIMEOUT).await
+}
+
+pub(crate) async fn query_with_timeout(
+    socket: &Path,
+    request: &PrivdRequest,
+    timeout: Duration,
+) -> Result<PrivdResponse, String> {
+    tokio::time::timeout(timeout, async {
         let mut stream = UnixStream::connect(socket)
             .await
             .map_err(|error| format!("无法连接特权助手：{error}"))?;

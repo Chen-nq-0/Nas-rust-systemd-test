@@ -8,10 +8,13 @@ use nas_protocol::{ErrorCode, ErrorDetail, ErrorResponse};
 #[derive(Debug)]
 pub(crate) enum ApiError {
     NotFound,
+    /// 领域对象（例如共享）不存在，用于区别于路由缺失的通用 404。
+    ShareNotFound,
     MethodNotAllowed,
     DatabaseUnavailable,
     PrivdUnavailable,
     SambaUnavailable,
+    ShareApplyPending,
     FilesUnavailable,
     FilesIo,
     StorageUnavailable,
@@ -40,6 +43,11 @@ impl IntoResponse for ApiError {
                 StatusCode::NOT_FOUND,
                 ErrorCode::NotFound,
                 "未找到请求的 API".to_owned(),
+            ),
+            Self::ShareNotFound => (
+                StatusCode::NOT_FOUND,
+                ErrorCode::NotFound,
+                "共享不存在或已被删除".to_owned(),
             ),
             Self::MethodNotAllowed => (
                 StatusCode::METHOD_NOT_ALLOWED,
@@ -75,6 +83,11 @@ impl IntoResponse for ApiError {
                 StatusCode::SERVICE_UNAVAILABLE,
                 ErrorCode::ServiceUnavailable,
                 "Samba 未安装或服务不可用".to_owned(),
+            ),
+            Self::ShareApplyPending => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                ErrorCode::ServiceUnavailable,
+                "共享配置的应用结果待确认，请重试原操作".to_owned(),
             ),
             Self::Unauthorized(message) => (
                 StatusCode::UNAUTHORIZED,

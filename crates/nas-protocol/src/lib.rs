@@ -22,6 +22,8 @@ pub const STORAGE_DISKS_PATH: &str = "/api/v1/storage/disks";
 pub const STORAGE_MOUNTS_PATH: &str = "/api/v1/storage/mounts";
 pub const LINUX_USERS_PATH: &str = "/api/v1/linux-users";
 pub const SHARES_PATH: &str = "/api/v1/shares";
+pub const LINUX_GROUPS_PATH: &str = "/api/v1/linux-groups";
+pub const SHARE_CONFIRM_HEADER: &str = "x-nas-confirm";
 pub const FILES_PATH: &str = "/api/v1/files";
 pub const FILE_UPLOADS_PATH: &str = "/api/v1/files/uploads";
 pub const FILE_TRASH_PATH: &str = "/api/v1/files/trash";
@@ -459,9 +461,10 @@ pub struct LinuxUserStatus {
     pub gid: u32,
     pub home: String,
     pub shell: String,
-    /// 锁定状态；无法读取 shadow 时为 null。
+    /// SMB 禁用状态，未设置 SMB 账号时为空。
     pub locked: Option<bool>,
     pub samba: bool,
+    pub managed: bool,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -476,6 +479,8 @@ pub struct SambaStatusInfo {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct LinuxUsersResponse {
     pub users: Vec<LinuxUserStatus>,
+    #[serde(default)]
+    pub groups: Vec<LinuxGroup>,
     pub samba: SambaStatusInfo,
 }
 
@@ -484,6 +489,9 @@ pub struct LinuxUsersResponse {
 pub struct SharesResponse {
     pub shares: Vec<ShareSpec>,
     pub samba: SambaStatusInfo,
+    pub revision: String,
+    /// 存在一项未确认结果的共享配置变更。
+    pub pending: bool,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -499,9 +507,55 @@ pub struct SetLinuxUserLockedRequest {
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 pub struct SetSambaPasswordRequest {
     pub password: String,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct LinuxGroup {
+    pub name: String,
+    pub gid: u32,
+    pub members: Vec<String>,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SetLinuxGroupsRequest {
+    pub groups: Vec<String>,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SambaLogs {
+    pub lines: Vec<String>,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ShareAcl {
+    pub uid: u32,
+    pub gid: u32,
+    pub mode: u32,
+    pub entries: String,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AclPrincipal {
+    User,
+    Group,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SetShareAclRequest {
+    pub kind: AclPrincipal,
+    pub name: String,
+    /// 权限为 `rwx` 形式。空值表示移除该条目。
+    pub permissions: Option<String>,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]

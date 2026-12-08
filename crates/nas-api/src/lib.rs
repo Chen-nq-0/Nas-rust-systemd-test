@@ -66,6 +66,7 @@ struct ApiState {
     trusted_proxies: Vec<ipnet::IpNet>,
     files: files::FileService,
     storage: Arc<nas_storage::Sysfs>,
+    share_changes: Arc<tokio::sync::Mutex<()>>,
     smartctl: Arc<nas_storage::Smartctl>,
     metrics: Arc<metrics::MetricsSource>,
     service_monitor: Arc<system::ServiceMonitor>,
@@ -187,6 +188,7 @@ pub fn router_with_options(
         trusted_proxies,
         files: files::FileService::new(files_root),
         storage: Arc::new(storage.sysfs),
+        share_changes: Arc::new(tokio::sync::Mutex::new(())),
         smartctl: Arc::new(storage.smartctl),
         metrics: Arc::new(metrics::MetricsSource::default()),
         service_monitor: Arc::new(system::ServiceMonitor::default()),
@@ -246,7 +248,18 @@ pub fn router_with_options(
             "/linux-users",
             get(shares::linux_users).post(shares::create_linux_user),
         )
+        .route(
+            "/shares/{name}/acl",
+            get(shares::get_acl).put(shares::set_acl),
+        )
+        .route("/shares/samba/logs", get(shares::logs))
+        .route("/linux-groups", post(shares::create_linux_group))
+        .route("/linux-groups/{name}", delete(shares::delete_linux_group))
         .route("/linux-users/{name}", delete(shares::delete_linux_user))
+        .route(
+            "/linux-users/{name}/groups",
+            axum::routing::put(shares::set_linux_groups),
+        )
         .route(
             "/linux-users/{name}/lock",
             post(shares::set_linux_user_locked),
@@ -391,6 +404,12 @@ async fn health(State(state): State<ApiState>) -> Result<Json<HealthResponse>, A
         shares::set_linux_user_locked,
         shares::delete_linux_user,
         shares::set_samba_password,
+        shares::create_linux_group,
+        shares::delete_linux_group,
+        shares::set_linux_groups,
+        shares::get_acl,
+        shares::set_acl,
+        shares::logs,
         metrics::events,
         system::service_status,
     ),
@@ -433,6 +452,12 @@ async fn health(State(state): State<ApiState>) -> Result<Json<HealthResponse>, A
             nas_protocol::CreateLinuxUserRequest,
             nas_protocol::SetLinuxUserLockedRequest,
             nas_protocol::SetSambaPasswordRequest,
+            nas_protocol::LinuxGroup,
+            nas_protocol::SetLinuxGroupsRequest,
+            nas_protocol::SambaLogs,
+            nas_protocol::ShareAcl,
+            nas_protocol::AclPrincipal,
+            nas_protocol::SetShareAclRequest,
             FileEntry,
             FilesResponse,
             FileKind,
@@ -1819,12 +1844,15 @@ mod tests {
             "create_mask": "0664",
             "browseable": true,
         });
-        let request = authed_json_request(
+        let mut request = authed_json_request(
             Method::POST,
             nas_protocol::SHARES_PATH,
             &admin_cookie,
             valid.clone(),
         );
+        request
+            .headers_mut()
+            .insert(nas_protocol::SHARE_CONFIRM_HEADER, "media".parse()?);
         assert_eq!(
             send(&app, request).await.status(),
             StatusCode::SERVICE_UNAVAILABLE
@@ -1844,12 +1872,15 @@ mod tests {
         )
         .execute(&database)
         .await?;
-        let request = authed_json_request(
+        let mut request = authed_json_request(
             Method::POST,
             nas_protocol::SHARES_PATH,
             &admin_cookie,
             valid,
         );
+        request
+            .headers_mut()
+            .insert(nas_protocol::SHARE_CONFIRM_HEADER, "media".parse()?);
         assert_eq!(send(&app, request).await.status(), StatusCode::CONFLICT);
 
         let request = authed_json_request(
@@ -1925,34 +1956,43 @@ mod tests {
             StatusCode::UNPROCESSABLE_ENTITY
         );
 
-        let request = authed_json_request(
+        let mut request = authed_json_request(
             Method::POST,
             nas_protocol::LINUX_USERS_PATH,
             &cookie,
             json!({ "name": "alice" }),
         );
+        request
+            .headers_mut()
+            .insert(nas_protocol::SHARE_CONFIRM_HEADER, "alice".parse()?);
         assert_eq!(
             send(&app, request).await.status(),
             StatusCode::SERVICE_UNAVAILABLE
         );
 
-        let request = authed_json_request(
+        let mut request = authed_json_request(
             Method::POST,
             "/api/v1/linux-users/alice/smb-password",
             &cookie,
             json!({ "password": "short" }),
         );
+        request
+            .headers_mut()
+            .insert(nas_protocol::SHARE_CONFIRM_HEADER, "alice".parse()?);
         assert_eq!(
             send(&app, request).await.status(),
             StatusCode::UNPROCESSABLE_ENTITY
         );
 
-        let request = authed_json_request(
+        let mut request = authed_json_request(
             Method::POST,
             "/api/v1/linux-users/alice/lock",
             &cookie,
             json!({ "locked": true }),
         );
+        request
+            .headers_mut()
+            .insert(nas_protocol::SHARE_CONFIRM_HEADER, "alice".parse()?);
         assert_eq!(
             send(&app, request).await.status(),
             StatusCode::SERVICE_UNAVAILABLE
@@ -1960,11 +2000,105 @@ mod tests {
 
         let request = Request::delete("/api/v1/linux-users/alice")
             .header(header::COOKIE, &cookie)
+            .header(nas_protocol::SHARE_CONFIRM_HEADER, "alice")
             .body(Body::empty())?;
         assert_eq!(
             send(&app, request).await.status(),
             StatusCode::SERVICE_UNAVAILABLE
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn shares_retry_unacknowledged_change_and_reject_stale_version()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use nas_protocol::privd::{PrivdRequest, PrivdResponse, decode_frame, encode_frame};
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::UnixListener,
+        };
+
+        let (_, database) = app().await?;
+        let directory = tempfile::tempdir()?;
+        let socket = directory.path().join("privd.sock");
+        let listener = UnixListener::bind(&socket)?;
+        let server = tokio::spawn(async move {
+            let mut first_write = true;
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let length = stream.read_u32().await.expect("请求帧");
+                let mut data = vec![0; length as usize];
+                stream.read_exact(&mut data).await.expect("请求内容");
+                let response = match decode_frame(&data).expect("解码请求") {
+                    PrivdRequest::WriteShares { .. } if first_write => {
+                        first_write = false;
+                        continue;
+                    }
+                    PrivdRequest::WriteShares { shares } => PrivdResponse::SharesWritten {
+                        count: shares.len() as u32,
+                    },
+                    PrivdRequest::SambaStatus => PrivdResponse::SambaStatus {
+                        installed: true,
+                        active_state: "active".to_owned(),
+                        sub_state: "running".to_owned(),
+                    },
+                    _ => panic!("不应请求其他特权操作"),
+                };
+                stream
+                    .write_all(&encode_frame(&response).expect("编码响应"))
+                    .await
+                    .expect("响应帧");
+            }
+        });
+        let app = router_with_privd("test", database, Some(socket), Vec::new(), None)
+            .layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
+        let response = send(&app, bootstrap_request("admin", ADMIN_PASSWORD)).await;
+        let cookie = session_cookie(&response);
+        let spec = json!({
+            "name": "media", "path": "/data/shares/media", "read_only": true, "valid_users": ["alice"],
+            "valid_groups": [], "create_mask": "0664", "browseable": true,
+        });
+        let create_request = || {
+            let mut request = authed_json_request(
+                Method::POST,
+                nas_protocol::SHARES_PATH,
+                &cookie,
+                spec.clone(),
+            );
+            request.headers_mut().insert(
+                nas_protocol::SHARE_CONFIRM_HEADER,
+                "media".parse().expect("确认头"),
+            );
+            request
+        };
+        let list_request = || {
+            Request::get(nas_protocol::SHARES_PATH)
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+        };
+        assert_eq!(
+            send(&app, create_request()).await.status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        let response = send(&app, list_request()?).await;
+        let before: nas_protocol::SharesResponse =
+            serde_json::from_slice(&to_bytes(response.into_body(), 65536).await?)?;
+        assert!(before.pending);
+        assert!(before.shares.is_empty());
+        assert_eq!(send(&app, create_request()).await.status(), StatusCode::OK);
+        assert_eq!(send(&app, create_request()).await.status(), StatusCode::OK);
+        let response = send(&app, list_request()?).await;
+        let after: nas_protocol::SharesResponse =
+            serde_json::from_slice(&to_bytes(response.into_body(), 65536).await?)?;
+        assert!(!after.pending);
+        assert_eq!(after.shares.len(), 1);
+        assert_ne!(before.revision, after.revision);
+        let request = Request::delete("/api/v1/shares/media")
+            .header(header::COOKIE, &cookie)
+            .header(nas_protocol::SHARE_CONFIRM_HEADER, "media")
+            .header(header::IF_MATCH, format!("\"{}\"", before.revision))
+            .body(Body::empty())?;
+        assert_eq!(send(&app, request).await.status(), StatusCode::CONFLICT);
+        server.abort();
         Ok(())
     }
 

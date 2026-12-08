@@ -4,7 +4,7 @@ use std::{
     env, io,
     os::unix::fs::{FileTypeExt, PermissionsExt},
     path::{Path, PathBuf},
-    process::{ExitCode, Stdio},
+    process::ExitCode,
     time::Duration,
 };
 
@@ -13,7 +13,6 @@ use nas_protocol::privd::{
     decode_frame, encode_frame, valid_device_name, valid_filesystem, valid_mount_point,
     valid_unit_name,
 };
-use nas_protocol::{LinuxUserStatus, ShareSpec};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{UnixListener, UnixStream},
@@ -22,20 +21,14 @@ use tokio::{
 };
 use tracing_subscriber::{EnvFilter, filter::LevelFilter};
 
+mod command;
+mod samba;
+mod samba_config;
+
+use command::run_command;
+
 const SYSTEMCTL: &str = "/usr/bin/systemctl";
 const SMARTCTL: &str = "/usr/bin/smartctl";
-const USERADD: &str = "/usr/bin/useradd";
-const USERMOD: &str = "/usr/bin/usermod";
-const USERDEL: &str = "/usr/bin/userdel";
-const SMBPASSWD: &str = "/usr/bin/smbpasswd";
-const PDBEDIT: &str = "/usr/bin/pdbedit";
-const TESTPARM: &str = "/usr/bin/testparm";
-const SMBCONTROL: &str = "/usr/bin/smbcontrol";
-const SAMBA_CONFIG: &str = "/etc/samba/rust-nas.conf";
-const SAMBA_CONFIG_BACKUP: &str = "/etc/samba/rust-nas.conf.bak";
-const PASSWD: &str = "/etc/passwd";
-const SHADOW: &str = "/etc/shadow";
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 const MOUNT: &str = "/usr/bin/mount";
 const UMOUNT: &str = "/usr/bin/umount";
 const MOUNTS: &str = "/proc/self/mounts";
@@ -197,7 +190,9 @@ async fn handle_connection(mut stream: UnixStream, allowed_uid: u32) -> io::Resu
         }
     };
     let response = handle_request(request).await;
-    write_response(&mut stream, &response).await
+    tokio::time::timeout(REQUEST_TIMEOUT, write_response(&mut stream, &response))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "写入特权响应超时"))?
 }
 
 async fn read_request(stream: &mut UnixStream) -> Result<Option<PrivdRequest>, String> {
@@ -242,435 +237,35 @@ async fn handle_request(request: PrivdRequest) -> PrivdResponse {
             filesystem,
         } => mount_device(&device, &mount_point, &filesystem).await,
         PrivdRequest::Unmount { mount_point } => unmount_device(&mount_point).await,
-        PrivdRequest::LinuxUsers => linux_users().await,
-        PrivdRequest::CreateLinuxUser { name } => create_linux_user(&name).await,
-        PrivdRequest::SetLinuxUserLocked { name, locked } => {
-            set_linux_user_locked(&name, locked).await
-        }
-        PrivdRequest::DeleteLinuxUser { name } => delete_linux_user(&name).await,
-        PrivdRequest::SetSambaPassword { name, password } => {
-            set_samba_password(&name, &password).await
-        }
-        PrivdRequest::WriteShares { shares } => write_shares(&shares).await,
-        PrivdRequest::SambaStatus => samba_status().await,
-    }
-}
-
-struct CommandOutput {
-    success: bool,
-    stdout: String,
-    stderr: String,
-}
-
-/// 固定可执行文件与参数数组，统一超时与输出上限；超时会杀掉子进程。
-async fn run_command(
-    program: &str,
-    args: &[&str],
-    input: Option<&str>,
-) -> Result<CommandOutput, String> {
-    let mut command = Command::new(program);
-    command
-        .args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    if input.is_some() {
-        command.stdin(Stdio::piped());
-    }
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("无法执行 {program}：{error}"))?;
-    if let Some(input) = input {
-        let Some(mut stdin) = child.stdin.take() else {
-            return Err("无法写入标准输入".to_owned());
-        };
-        stdin
-            .write_all(input.as_bytes())
+        PrivdRequest::LinuxUsers => samba::linux_users().await.unwrap_or_else(|error| error),
+        PrivdRequest::CreateLinuxUser { name } => samba::create_user(&name)
             .await
-            .map_err(|error| format!("无法写入标准输入：{error}"))?;
-    }
-    let output = tokio::time::timeout(COMMAND_TIMEOUT, child.wait_with_output())
-        .await
-        .map_err(|_| format!("{program} 执行超时"))?
-        .map_err(|error| format!("无法等待 {program}：{error}"))?;
-    Ok(CommandOutput {
-        success: output.status.success(),
-        stdout: clip(&output.stdout),
-        stderr: clip(&output.stderr),
-    })
-}
-
-fn clip(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes)
-        .trim()
-        .chars()
-        .take(OUTPUT_LIMIT)
-        .collect()
-}
-
-fn command_detail(output: &CommandOutput) -> String {
-    if output.stderr.is_empty() {
-        output.stdout.clone()
-    } else {
-        output.stderr.clone()
-    }
-}
-
-fn user_exists(name: &str) -> bool {
-    std::fs::read_to_string(PASSWD)
-        .map(|data| {
-            nas_users::parse_passwd(&data)
-                .iter()
-                .any(|user| user.name == name)
-        })
-        .unwrap_or(false)
-}
-
-async fn linux_users() -> PrivdResponse {
-    let passwd = std::fs::read_to_string(PASSWD).unwrap_or_default();
-    let locked = std::fs::read_to_string(SHADOW)
-        .ok()
-        .map(|data| nas_users::parse_shadow_locked(&data));
-    let samba = match run_command(PDBEDIT, &["-L"], None).await {
-        Ok(output) if output.success => nas_users::parse_pdbedit(&output.stdout),
-        _ => Vec::new(),
-    };
-    PrivdResponse::LinuxUsers {
-        users: nas_users::parse_passwd(&passwd)
-            .into_iter()
-            .map(|user| LinuxUserStatus {
-                samba: samba.iter().any(|name| name == &user.name),
-                locked: locked
-                    .as_ref()
-                    .and_then(|entries| entries.get(&user.name).copied()),
-                name: user.name,
-                uid: user.uid,
-                gid: user.gid,
-                home: user.home,
-                shell: user.shell,
-            })
-            .collect(),
-    }
-}
-
-async fn create_linux_user(name: &str) -> PrivdResponse {
-    if !nas_users::valid_user_name(name) {
-        return invalid_request("用户名不合法或属于保留账号");
-    }
-    if user_exists(name) {
-        return PrivdResponse::Error {
-            code: PrivdErrorCode::UserExists,
-            message: "用户已存在".to_owned(),
-        };
-    }
-    // -M 不创建家目录：共享账号只需要认证，不需要可写的 home。
-    match run_command(
-        USERADD,
-        &["-M", "-U", "-s", "/usr/sbin/nologin", name],
-        None,
-    )
-    .await
-    {
-        Ok(output) if output.success => {
-            tracing::info!(
-                user = name,
-                action = "linux_user.create",
-                outcome = "success"
-            );
-            PrivdResponse::LinuxUserChanged {
-                name: name.to_owned(),
-                locked: false,
-            }
+            .unwrap_or_else(|error| error),
+        PrivdRequest::SetLinuxUserLocked { name, locked } => samba::set_locked(&name, locked)
+            .await
+            .unwrap_or_else(|error| error),
+        PrivdRequest::DeleteLinuxUser { name } => samba::delete_user(&name)
+            .await
+            .unwrap_or_else(|error| error),
+        PrivdRequest::SetSambaPassword { name, password } => samba::set_password(&name, &password)
+            .await
+            .unwrap_or_else(|error| error),
+        PrivdRequest::WriteShares { shares } => samba_config::write_shares(&shares).await,
+        PrivdRequest::SambaStatus => samba::status().await,
+        PrivdRequest::SambaLogs => samba::logs().await.unwrap_or_else(|error| error),
+        PrivdRequest::CreateLinuxGroup { name } => samba::create_group(&name)
+            .await
+            .unwrap_or_else(|error| error),
+        PrivdRequest::DeleteLinuxGroup { name } => samba::delete_group(&name)
+            .await
+            .unwrap_or_else(|error| error),
+        PrivdRequest::SetLinuxGroups { name, groups } => samba::set_groups(&name, groups)
+            .await
+            .unwrap_or_else(|error| error),
+        PrivdRequest::ShareAcl { path } => samba_config::share_acl(&path, None).await,
+        PrivdRequest::SetShareAcl { path, entry } => {
+            samba_config::share_acl(&path, Some(entry)).await
         }
-        Ok(output) => {
-            tracing::warn!(
-                user = name,
-                detail = command_detail(&output),
-                action = "linux_user.create",
-                outcome = "failure"
-            );
-            PrivdResponse::Error {
-                code: PrivdErrorCode::OperationFailed,
-                message: format!("创建用户失败：{}", command_detail(&output)),
-            }
-        }
-        Err(error) => operation_failed(error),
-    }
-}
-
-async fn set_linux_user_locked(name: &str, locked: bool) -> PrivdResponse {
-    if !nas_users::valid_user_name(name) {
-        return invalid_request("用户名不合法或属于保留账号");
-    }
-    if !user_exists(name) {
-        return PrivdResponse::Error {
-            code: PrivdErrorCode::UserNotFound,
-            message: "用户不存在".to_owned(),
-        };
-    }
-    let flag = if locked { "-L" } else { "-U" };
-    match run_command(USERMOD, &[flag, name], None).await {
-        Ok(output) if output.success => {
-            tracing::info!(
-                user = name,
-                locked,
-                action = "linux_user.lock",
-                outcome = "success"
-            );
-            PrivdResponse::LinuxUserChanged {
-                name: name.to_owned(),
-                locked,
-            }
-        }
-        Ok(output) => {
-            tracing::warn!(
-                user = name,
-                detail = command_detail(&output),
-                action = "linux_user.lock",
-                outcome = "failure"
-            );
-            PrivdResponse::Error {
-                code: PrivdErrorCode::OperationFailed,
-                message: format!("修改用户状态失败：{}", command_detail(&output)),
-            }
-        }
-        Err(error) => operation_failed(error),
-    }
-}
-
-async fn delete_linux_user(name: &str) -> PrivdResponse {
-    if !nas_users::valid_user_name(name) {
-        return invalid_request("用户名不合法或属于保留账号");
-    }
-    if !user_exists(name) {
-        return PrivdResponse::Error {
-            code: PrivdErrorCode::UserNotFound,
-            message: "用户不存在".to_owned(),
-        };
-    }
-    match run_command(USERDEL, &[name], None).await {
-        Ok(output) if output.success => {
-            tracing::info!(
-                user = name,
-                action = "linux_user.delete",
-                outcome = "success"
-            );
-            PrivdResponse::LinuxUserDeleted {
-                name: name.to_owned(),
-            }
-        }
-        Ok(output) => {
-            tracing::warn!(
-                user = name,
-                detail = command_detail(&output),
-                action = "linux_user.delete",
-                outcome = "failure"
-            );
-            PrivdResponse::Error {
-                code: PrivdErrorCode::OperationFailed,
-                message: format!("删除用户失败：{}", command_detail(&output)),
-            }
-        }
-        Err(error) => operation_failed(error),
-    }
-}
-
-async fn set_samba_password(name: &str, password: &str) -> PrivdResponse {
-    if !nas_users::valid_user_name(name) {
-        return invalid_request("用户名不合法或属于保留账号");
-    }
-    if !nas_users::valid_password(password) {
-        return invalid_request("SMB 密码需为 8-128 个字符，且不能包含换行");
-    }
-    if !user_exists(name) {
-        return PrivdResponse::Error {
-            code: PrivdErrorCode::UserNotFound,
-            message: "用户不存在".to_owned(),
-        };
-    }
-    if !Path::new(SMBPASSWD).exists() {
-        return PrivdResponse::Error {
-            code: PrivdErrorCode::SambaUnavailable,
-            message: "未安装 samba".to_owned(),
-        };
-    }
-    // 密码只经 stdin 传递，不进入参数、审计和日志。
-    let input = format!("{password}\n{password}\n");
-    match run_command(SMBPASSWD, &["-s", "-a", name], Some(&input)).await {
-        Ok(output) if output.success => {
-            tracing::info!(user = name, action = "samba.password", outcome = "success");
-            PrivdResponse::SambaPasswordSet {
-                name: name.to_owned(),
-            }
-        }
-        Ok(output) => {
-            tracing::warn!(
-                user = name,
-                detail = command_detail(&output),
-                action = "samba.password",
-                outcome = "failure"
-            );
-            PrivdResponse::Error {
-                code: PrivdErrorCode::OperationFailed,
-                message: format!("设置 SMB 密码失败：{}", command_detail(&output)),
-            }
-        }
-        Err(error) => operation_failed(error),
-    }
-}
-
-async fn samba_service_state() -> Result<(bool, String, String), String> {
-    let output = run_command(
-        SYSTEMCTL,
-        &[
-            "show",
-            "--no-pager",
-            "--property=LoadState,ActiveState,SubState",
-            "smb.service",
-        ],
-        None,
-    )
-    .await?;
-    if !output.success {
-        return Err(command_detail(&output));
-    }
-    let mut load_state = String::new();
-    let mut active_state = String::new();
-    let mut sub_state = String::new();
-    for line in output.stdout.lines() {
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        match key {
-            "LoadState" => load_state = value.to_owned(),
-            "ActiveState" => active_state = value.to_owned(),
-            "SubState" => sub_state = value.to_owned(),
-            _ => {}
-        }
-    }
-    Ok((load_state != "not-found", active_state, sub_state))
-}
-
-async fn samba_status() -> PrivdResponse {
-    match samba_service_state().await {
-        Ok((installed, active_state, sub_state)) => PrivdResponse::SambaStatus {
-            installed,
-            active_state,
-            sub_state,
-        },
-        Err(error) => PrivdResponse::Error {
-            code: PrivdErrorCode::SambaUnavailable,
-            message: format!("无法查询 Samba 服务：{error}"),
-        },
-    }
-}
-
-fn restore_samba_config() {
-    if Path::new(SAMBA_CONFIG_BACKUP).exists() {
-        if let Err(error) = std::fs::copy(SAMBA_CONFIG_BACKUP, SAMBA_CONFIG) {
-            tracing::error!(%error, action = "share.write", "无法恢复旧的 Samba 配置");
-        }
-    } else if let Err(error) = std::fs::remove_file(SAMBA_CONFIG)
-        && error.kind() != io::ErrorKind::NotFound
-    {
-        tracing::error!(%error, action = "share.write", "无法移除未生效的 Samba 配置");
-    }
-}
-
-async fn write_shares(shares: &[ShareSpec]) -> PrivdResponse {
-    for share in shares {
-        if let Err(message) = nas_shares::validate(share) {
-            return invalid_request(message);
-        }
-    }
-    if !Path::new(TESTPARM).exists() {
-        return PrivdResponse::Error {
-            code: PrivdErrorCode::SambaUnavailable,
-            message: "未安装 samba".to_owned(),
-        };
-    }
-    let mut ordered = shares.to_vec();
-    ordered.sort_by(|left, right| left.name.cmp(&right.name));
-    let content = nas_shares::render_config(&ordered);
-    if let Err(error) = std::fs::create_dir_all("/etc/samba") {
-        tracing::error!(%error, action = "share.write", "无法创建 Samba 配置目录");
-        return operation_failed(format!("无法创建 Samba 配置目录：{error}"));
-    }
-    let candidate = format!("{SAMBA_CONFIG}.new");
-    if let Err(error) = std::fs::write(&candidate, &content) {
-        tracing::error!(%error, action = "share.write", "无法写入候选配置");
-        return operation_failed(format!("无法写入候选配置：{error}"));
-    }
-    match run_command(TESTPARM, &["-s", &candidate], None).await {
-        Ok(output) if output.success => {}
-        Ok(output) => {
-            let _ = std::fs::remove_file(&candidate);
-            tracing::warn!(
-                detail = command_detail(&output),
-                action = "share.write",
-                outcome = "failure",
-                "Samba 配置校验失败"
-            );
-            return PrivdResponse::Error {
-                code: PrivdErrorCode::ConfigInvalid,
-                message: format!("配置校验失败：{}", command_detail(&output)),
-            };
-        }
-        Err(error) => {
-            let _ = std::fs::remove_file(&candidate);
-            return operation_failed(error);
-        }
-    }
-    if Path::new(SAMBA_CONFIG).exists()
-        && let Err(error) = std::fs::copy(SAMBA_CONFIG, SAMBA_CONFIG_BACKUP)
-    {
-        let _ = std::fs::remove_file(&candidate);
-        tracing::error!(%error, action = "share.write", "无法备份旧配置");
-        return operation_failed(format!("无法备份旧配置：{error}"));
-    }
-    if let Err(error) = std::fs::rename(&candidate, SAMBA_CONFIG) {
-        let _ = std::fs::remove_file(&candidate);
-        tracing::error!(%error, action = "share.write", "无法替换 Samba 配置");
-        return operation_failed(format!("无法替换 Samba 配置：{error}"));
-    }
-    let reload_needed = matches!(
-        samba_service_state().await,
-        Ok((_, active_state, _)) if active_state == "active"
-    );
-    if reload_needed {
-        match run_command(SMBCONTROL, &["all", "reload-config"], None).await {
-            Ok(output) if output.success => {}
-            Ok(output) => {
-                restore_samba_config();
-                tracing::warn!(
-                    detail = command_detail(&output),
-                    action = "share.write",
-                    outcome = "failure",
-                    "Samba reload 失败，已恢复旧配置"
-                );
-                return PrivdResponse::Error {
-                    code: PrivdErrorCode::OperationFailed,
-                    message: format!("重新加载 Samba 失败：{}", command_detail(&output)),
-                };
-            }
-            Err(error) => {
-                restore_samba_config();
-                return operation_failed(error);
-            }
-        }
-    } else {
-        tracing::info!(
-            action = "share.write",
-            "Samba 未运行，配置将在下次启动时生效"
-        );
-    }
-    tracing::info!(
-        count = ordered.len(),
-        action = "share.write",
-        outcome = "success"
-    );
-    PrivdResponse::SharesWritten {
-        count: ordered.len() as u32,
     }
 }
 
@@ -1062,6 +657,7 @@ async fn service_status(unit: &str) -> PrivdResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nas_protocol::ShareSpec;
 
     fn invalid_share() -> ShareSpec {
         ShareSpec {
@@ -1109,16 +705,6 @@ mod tests {
                 }
                 other => panic!("意外响应：{other:?}"),
             }
-        }
-    }
-
-    #[tokio::test]
-    async fn linux_users_lists_regular_accounts() {
-        match handle_request(PrivdRequest::LinuxUsers).await {
-            PrivdResponse::LinuxUsers { users } => {
-                assert!(users.iter().all(|user| user.uid >= 1000));
-            }
-            other => panic!("意外响应：{other:?}"),
         }
     }
 

@@ -18,12 +18,13 @@ UMask=0077
 NoNewPrivileges=yes
 # SMART 需要读取真实块设备并执行 ATA/NVMe 透传（CAP_SYS_RAWIO），
 # 受控挂载/卸载需要 CAP_SYS_ADMIN，因此特权助手必须看到真实 /dev。
-CapabilityBoundingSet=CAP_CHOWN CAP_SYS_ADMIN CAP_SYS_RAWIO
+# Samba 账号库和共享目录 POSIX ACL 使用 DAC 与文件属主权限。
+CapabilityBoundingSet=CAP_CHOWN CAP_SYS_ADMIN CAP_SYS_RAWIO CAP_DAC_OVERRIDE CAP_FOWNER
 PrivateTmp=yes
 PrivateDevices=no
 ProtectSystem=strict
-# 受控挂载根目录是唯一允许写入的路径（创建挂载点目录）。
-ReadWritePaths=/data/mnt
+# 账号工具需要的 /etc 写权限由短生命周期单元单独获得。
+ReadWritePaths=/data/mnt -/etc/samba -/var/lib/samba -/var/cache/samba -/run/samba -/data/shares -/data/files
 ProtectHome=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes

@@ -68,6 +68,9 @@ pub fn validate(spec: &ShareSpec) -> Result<(), &'static str> {
     if !valid_create_mask(&spec.create_mask) {
         return Err("创建掩码必须是三位或四位八进制数");
     }
+    if spec.valid_users.len() > 64 || spec.valid_groups.len() > 16 {
+        return Err("允许用户或共享组数量超过上限");
+    }
     if spec
         .valid_users
         .iter()
@@ -78,9 +81,12 @@ pub fn validate(spec: &ShareSpec) -> Result<(), &'static str> {
     if spec
         .valid_groups
         .iter()
-        .any(|group| !nas_users::valid_group_name(group))
+        .any(|group| !nas_users::valid_managed_group_name(group))
     {
-        return Err("允许组列表包含无效的组名");
+        return Err("允许组必须是 nas-smb- 开头的共享组");
+    }
+    if spec.valid_users.is_empty() && spec.valid_groups.is_empty() {
+        return Err("至少指定一个允许用户或共享组");
     }
     Ok(())
 }
@@ -97,16 +103,9 @@ pub fn render_config(shares: &[ShareSpec]) -> String {
         let _ = writeln!(output, "   read only = {}", yes_no(share.read_only));
         let _ = writeln!(output, "   browseable = {}", yes_no(share.browseable));
         let _ = writeln!(output, "   create mask = {}", share.create_mask);
-        if !share.valid_users.is_empty() {
-            let _ = writeln!(output, "   valid users = {}", share.valid_users.join(", "));
-        }
-        if !share.valid_groups.is_empty() {
-            let _ = writeln!(
-                output,
-                "   valid groups = {}",
-                share.valid_groups.join(", ")
-            );
-        }
+        let mut members = share.valid_users.clone();
+        members.extend(share.valid_groups.iter().map(|group| format!("+{group}")));
+        let _ = writeln!(output, "   valid users = {}", members.join(", "));
     }
     output
 }
@@ -181,12 +180,14 @@ mod tests {
 
         let mut spec = share("media", "/data/files/media");
         spec.valid_users = vec!["alice".to_owned()];
-        spec.valid_groups = vec!["media".to_owned()];
+        spec.valid_groups = vec!["nas-smb-media".to_owned()];
         assert!(validate(&spec).is_ok());
 
         spec.valid_users = vec!["root".to_owned()];
         assert!(validate(&spec).is_err());
         spec.valid_users.clear();
+        spec.valid_groups.clear();
+        assert!(validate(&spec).is_err());
         spec.path = "/etc".to_owned();
         assert!(validate(&spec).is_err());
         spec.path = "/data/files/media".to_owned();
@@ -200,7 +201,8 @@ mod tests {
         media.read_only = false;
         media.valid_users = vec!["alice".to_owned(), "bob".to_owned()];
         let mut docs = share("docs", "/data/shares/docs");
-        docs.valid_groups = vec!["media".to_owned()];
+        docs.valid_users = vec!["alice".to_owned()];
+        docs.valid_groups = vec!["nas-smb-media".to_owned()];
         docs.create_mask = "0644".to_owned();
 
         let rendered = render_config(&[media.clone(), docs.clone()]);
@@ -220,7 +222,7 @@ mod tests {
    read only = yes
    browseable = yes
    create mask = 0644
-   valid groups = media
+   valid users = alice, +nas-smb-media
 ";
         assert_eq!(rendered, expected);
         assert_eq!(rendered, render_config(&[media.clone(), docs.clone()]));

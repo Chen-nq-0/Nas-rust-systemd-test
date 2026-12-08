@@ -2,7 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{LinuxUserStatus, ShareSpec, SmartHealth};
+use crate::{
+    LinuxGroup, LinuxUserStatus, SambaLogs, SetShareAclRequest, ShareAcl, ShareSpec, SmartHealth,
+};
 
 pub const PRIVD_MAX_FRAME: usize = 64 * 1024;
 pub const DEFAULT_PRIVD_SOCKET: &str = "/run/rust-nas/nas-privd.sock";
@@ -12,7 +14,7 @@ pub const MOUNT_ROOT: &str = "/data/mnt";
 /// 允许通过特权助手挂载的文件系统类型。
 pub const ALLOWED_FILESYSTEMS: [&str; 5] = ["xfs", "ext4", "btrfs", "vfat", "exfat"];
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PrivdRequest {
     Ping,
@@ -39,7 +41,7 @@ pub enum PrivdRequest {
     CreateLinuxUser {
         name: String,
     },
-    /// 锁定或解锁 Linux 用户。
+    /// 禁用或启用受管用户的 SMB 登录。
     SetLinuxUserLocked {
         name: String,
         locked: bool,
@@ -59,6 +61,24 @@ pub enum PrivdRequest {
     },
     /// 查询 Samba 服务是否安装与运行。
     SambaStatus,
+    SambaLogs,
+    CreateLinuxGroup {
+        name: String,
+    },
+    DeleteLinuxGroup {
+        name: String,
+    },
+    SetLinuxGroups {
+        name: String,
+        groups: Vec<String>,
+    },
+    ShareAcl {
+        path: String,
+    },
+    SetShareAcl {
+        path: String,
+        entry: SetShareAclRequest,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -86,6 +106,7 @@ pub enum PrivdResponse {
     },
     LinuxUsers {
         users: Vec<LinuxUserStatus>,
+        groups: Vec<LinuxGroup>,
     },
     LinuxUserChanged {
         name: String,
@@ -104,6 +125,18 @@ pub enum PrivdResponse {
         installed: bool,
         active_state: String,
         sub_state: String,
+    },
+    SambaLogs {
+        logs: SambaLogs,
+    },
+    LinuxGroupChanged {
+        name: String,
+    },
+    LinuxGroupsChanged {
+        name: String,
+    },
+    ShareAcl {
+        acl: ShareAcl,
     },
     Error {
         code: PrivdErrorCode,
@@ -127,6 +160,7 @@ pub enum PrivdErrorCode {
     SambaUnavailable,
     ConfigInvalid,
     OperationFailed,
+    ApplyUncertain,
 }
 
 /// 只接受普通块设备名（含分区），禁止斜杠、空白和大写。
@@ -177,6 +211,9 @@ pub fn valid_unit_name(unit: &str) -> bool {
 /// 4 字节大端长度前缀，便于双向读取定长帧。
 pub fn encode_frame<T: Serialize>(value: &T) -> Result<Vec<u8>, serde_json::Error> {
     let body = serde_json::to_vec(value)?;
+    if body.len() > PRIVD_MAX_FRAME {
+        return Err(serde::ser::Error::custom("特权助手消息超过帧上限"));
+    }
     let mut frame = Vec::with_capacity(4 + body.len());
     frame.extend_from_slice(&(body.len() as u32).to_be_bytes());
     frame.extend_from_slice(&body);
@@ -228,7 +265,7 @@ mod tests {
         ] {
             let frame = encode_frame(&request).expect("编码请求");
             let decoded: PrivdRequest = decode_frame(&frame[4..]).expect("解码请求");
-            assert_eq!(decoded, request);
+            assert!(decoded == request, "RPC 帧往返后应保持原值");
         }
     }
 
@@ -244,7 +281,9 @@ mod tests {
                     shell: "/usr/sbin/nologin".to_owned(),
                     locked: Some(false),
                     samba: true,
+                    managed: true,
                 }],
+                groups: Vec::new(),
             },
             PrivdResponse::LinuxUserChanged {
                 name: "alice".to_owned(),

@@ -22,6 +22,24 @@ if [[ ! -f "$project/crates/nas-web/dist/index.html" ]]; then
     exit 1
 fi
 
+if [[ -x /usr/bin/testparm ]]; then
+    samba_main=/etc/samba/smb.conf
+    samba_include=/etc/samba/rust-nas.conf
+    if [[ -e "$samba_main" ]] && ! grep -Eq '^[[:blank:]]*include[[:blank:]]*=[[:blank:]]*/etc/samba/rust-nas\.conf[[:blank:]]*$' "$samba_main"; then
+        echo "保留现有 Samba 配置，请在 [global] 下接入 $samba_include 后重试" >&2
+        exit 1
+    fi
+    install -d -o root -g root -m 0755 /data/shares
+    if [[ ! -e "$samba_include" ]]; then
+        install -o root -g root -m 0644 /dev/null "$samba_include"
+    fi
+    if [[ ! -e "$samba_main" ]]; then
+        /usr/bin/testparm -s "$project/deploy/config/smb.conf.example" >/dev/null
+        install -o root -g root -m 0644 "$project/deploy/config/smb.conf.example" "$samba_main"
+    fi
+    /usr/bin/testparm -s "$samba_main" >/dev/null
+fi
+
 getent group nasd >/dev/null || groupadd --system nasd
 if ! getent passwd nasd >/dev/null; then
     useradd --system --gid nasd --home-dir /var/lib/rust-nas \

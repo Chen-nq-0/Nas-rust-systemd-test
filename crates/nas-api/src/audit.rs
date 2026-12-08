@@ -38,11 +38,21 @@ pub(crate) struct AuditRecord<'a> {
 
 /// 审计写入失败不阻断业务，但会留下运行日志。
 pub(crate) async fn record(pool: &SqlitePool, record: AuditRecord<'_>) {
+    let action = record.action;
+    if let Err(error) = insert_record(pool, record).await {
+        tracing::warn!(error = %error, action, "无法写入审计事件");
+    }
+}
+
+pub(crate) async fn insert_record<'e>(
+    executor: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
+    record: AuditRecord<'_>,
+) -> Result<(), sqlx::Error> {
     let outcome = match record.outcome {
         AuditOutcome::Success => "success",
         AuditOutcome::Failure => "failure",
     };
-    let result = sqlx::query(
+    sqlx::query(
         "INSERT INTO audit_events \
          (occurred_at, actor_id, actor_name, action, target, outcome, detail, source_ip) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -55,13 +65,10 @@ pub(crate) async fn record(pool: &SqlitePool, record: AuditRecord<'_>) {
     .bind(outcome)
     .bind(record.detail)
     .bind(record.source_ip)
-    .execute(pool)
-    .await;
-    if let Err(error) = result {
-        tracing::warn!(error = %error, action = record.action, "无法写入审计事件");
-    }
+    .execute(executor)
+    .await?;
+    Ok(())
 }
-
 /// 删除超过保留期的审计事件，返回删除数量。保留期由调用方保证不小于 1 天。
 pub async fn prune_audit_events(
     pool: &SqlitePool,
