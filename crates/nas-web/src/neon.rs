@@ -429,14 +429,16 @@ pub(crate) fn empty_state(
     action: Option<gpui::AnyElement>,
 ) -> Div {
     let p = theme::v3();
+    // 目标高度 ≤220px：py 24 + 图标 52 + 标题 + 说明(行高1.45) + 按钮，
+    // 元素间距 gap 2(8px)，按钮与说明之间用 12px。
     let mut panel = div()
         .w_full()
         .flex()
         .flex_col()
         .items_center()
-        .gap_3()
-        // 高度约 200px：py 20 + 图标 64 + 三行文字，比 290px 紧凑且不局促。
-        .py(px(20.))
+        .gap_2()
+        // 实测 240px -> 目标 ≤220：再收 py 到 18、图标 48。
+        .py(px(18.))
         .px(px(theme::V3_SPACE_6))
         .rounded(px(theme::V3_RADIUS_XL))
         .bg(rgb(p.surface))
@@ -444,9 +446,9 @@ pub(crate) fn empty_state(
         .border_color(rgb(p.hair))
         .child(
             div()
-                .w(px(64.))
-                .h(px(64.))
-                .rounded(px(32.))
+                .w(px(48.))
+                .h(px(48.))
+                .rounded(px(24.))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -464,11 +466,13 @@ pub(crate) fn empty_state(
             div()
                 .max_w(px(420.))
                 .text_size(px(theme::V3_FS_13))
+                .line_height(gpui::relative(1.45))
                 .text_color(rgb(p.t2))
                 .child(hint.into()),
         );
     if let Some(action) = action {
-        panel = panel.child(action);
+        // 按钮与说明之间 12px（比默认 gap 8 稍宽，视觉不挤）。
+        panel = panel.child(div().mt(px(4.)).child(action));
     }
     panel
 }
