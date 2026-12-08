@@ -3837,6 +3837,30 @@ impl Render for Prototype {
                 .child(icons::nav_icon(Icon::Storage, theme::v3().t2, 0.78))
                 .into_any_element(),
             ),
+            Route::Files => Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        row_button(
+                            "files-reload".to_owned(),
+                            "刷新".to_owned(),
+                            RowActionKind::FilesReload,
+                        )
+                        .child(icons::nav_icon(
+                            Icon::Files,
+                            theme::v3().t2,
+                            0.78,
+                        )),
+                    )
+                    .child(primary_button(
+                        "files-upload".to_owned(),
+                        "上传".to_owned(),
+                        RowActionKind::FilesUpload,
+                    ))
+                    .into_any_element(),
+            ),
             Route::Shares => Some(
                 div()
                     .flex()
@@ -4322,15 +4346,15 @@ impl Prototype {
         }
         for (index, entry) in self.files_entries.iter().enumerate() {
             let selected = self.files_selected.as_deref() == Some(entry.path.as_str());
-            let detail = if entry.kind == FileKind::File {
-                format!(
-                    "{} · {}",
-                    Self::format_size(entry.size),
-                    platform::format_timestamp(entry.modified)
-                )
+            let now = (js_sys::Date::now() / 1000.0) as i64;
+            // 大小列：目录显示「—」，文件用自适应单位（1.2 KB 而非 1234 B）。
+            let size_text = if entry.kind == FileKind::File {
+                neon::format_size(entry.size)
             } else {
-                platform::format_timestamp(entry.modified)
+                "—".to_owned()
             };
+            // 时间列：相对时间（刚刚/N 分钟前/N 小时前/昨天/N 天前），超一周显示日期。
+            let time_text = neon::format_relative_time(entry.modified, now);
             let removing = self.files_removing.as_deref() == Some(entry.path.as_str());
             let is_dir = entry.kind == FileKind::Directory;
             // 文件按扩展名分色：文本青、图片紫、压缩包琥珀、其他灰。
@@ -4393,7 +4417,21 @@ impl Prototype {
                         .text_color(rgb(theme::v3().t1))
                         .child(entry.name.clone()),
                 )
-                .child(neon::mono(detail, theme::V3_FS_12, theme::v3().t3))
+                // 大小列：固定宽度右对齐，保证同列数字对齐。
+                .child(
+                    div()
+                        .w(px(88.))
+                        .flex_none()
+                        .flex()
+                        .justify_end()
+                        .child(neon::mono(size_text, theme::V3_FS_12, theme::v3().t3)),
+                )
+                // 时间列：固定宽度，相对时间。
+                .child(div().w(px(96.)).flex_none().child(neon::mono(
+                    time_text,
+                    theme::V3_FS_12,
+                    theme::v3().t3,
+                )))
                 .child(row_button(
                     format!("files-{index}-open"),
                     if entry.kind == FileKind::Directory {

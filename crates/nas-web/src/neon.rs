@@ -369,6 +369,65 @@ pub(crate) fn format_rate(rate: Option<f64>) -> String {
     format!("{value:.0} B/s")
 }
 
+/// 文件大小：B / KB / MB / GB（十进制，与资源管理器一致）。
+pub(crate) fn format_size(bytes: u64) -> String {
+    let value = bytes as f64;
+    if value >= 1e9 {
+        format!("{:.1} GB", value / 1e9)
+    } else if value >= 1e6 {
+        format!("{:.1} MB", value / 1e6)
+    } else if value >= 1e3 {
+        format!("{:.1} KB", value / 1e3)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+/// 相对时间：刚刚 / N 分钟前 / N 小时前 / 昨天 / N 天前；超过一周显示日期。
+///
+/// `modified` 与 `now` 都是 Unix 秒。无法读取时间（0）时返回「—」。
+pub(crate) fn format_relative_time(modified: i64, now: i64) -> String {
+    if modified <= 0 {
+        return "—".to_owned();
+    }
+    let delta = now.saturating_sub(modified);
+    if delta < 60 {
+        return "刚刚".to_owned();
+    }
+    if delta < 3_600 {
+        return format!("{} 分钟前", delta / 60);
+    }
+    if delta < 86_400 {
+        return format!("{} 小时前", delta / 3_600);
+    }
+    let days = delta / 86_400;
+    if days == 1 {
+        return "昨天".to_owned();
+    }
+    if days < 7 {
+        return format!("{days} 天前");
+    }
+    // 超过一周：显示日期（由调用方传入格式化后的日期字符串更合适，
+    // 这里用 Unix 秒换算成 YYYY-MM-DD）。
+    let days_since_epoch = modified / 86_400;
+    let (year, month, day) = civil_from_days(days_since_epoch);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// Unix 天数 → (年, 月, 日)。Howard Hinnant 的 civil_from_days 算法。
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
 /// 字节量自适应单位（GiB/MiB/KiB），用于累计收发量。
 /// 字节量格式化。协议目前只提供速率不提供累计量，保留备用。
 #[allow(dead_code)]
