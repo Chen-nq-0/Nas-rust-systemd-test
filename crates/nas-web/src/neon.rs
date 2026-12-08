@@ -329,6 +329,56 @@ pub(crate) fn breath_dot(tone: Tone) -> gpui::AnyElement {
     crate::motion::pulse_dot(tone.fg())
 }
 
+/// 状态点：`active` 为真时用脉冲呼吸点，否则用静态实心点。
+///
+/// DOWN / 未知状态必须用静态点——脉冲本身表达「活跃」，用在断开接口上会误导。
+pub(crate) fn status_dot(tone: Tone, active: bool) -> gpui::AnyElement {
+    if active {
+        return crate::motion::pulse_dot(tone.fg());
+    }
+    div()
+        .w(px(8.))
+        .h(px(8.))
+        .rounded_full()
+        .bg(rgb(tone.fg()))
+        .into_any_element()
+}
+
+/// 速率自适应单位：B/s → KiB/s → MiB/s → GiB/s。
+///
+/// 超过 1 GiB/s 用 GB/s（十进制）更符合网络设备标注习惯。
+pub(crate) fn format_rate(rate: Option<f64>) -> String {
+    let Some(value) = rate else {
+        return "待采样".to_owned();
+    };
+    if value >= 1e9 {
+        return format!("{:.1} GB/s", value / 1e9);
+    }
+    if value >= 1e6 {
+        return format!("{:.1} MB/s", value / 1e6);
+    }
+    if value >= 1e3 {
+        return format!("{:.1} KB/s", value / 1e3);
+    }
+    format!("{value:.0} B/s")
+}
+
+/// 字节量自适应单位（GiB/MiB/KiB），用于累计收发量。
+/// 字节量格式化。协议目前只提供速率不提供累计量，保留备用。
+#[allow(dead_code)]
+pub(crate) fn format_bytes(bytes: u64) -> String {
+    let value = bytes as f64;
+    if value >= 1024.0 * 1024.0 * 1024.0 {
+        format!("{:.1} GiB", value / (1024.0 * 1024.0 * 1024.0))
+    } else if value >= 1024.0 * 1024.0 {
+        format!("{:.1} MiB", value / (1024.0 * 1024.0))
+    } else if value >= 1024.0 {
+        format!("{:.1} KiB", value / 1024.0)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
 /// 带圆点前缀的状态胶囊（在线/离线等）。
 pub(crate) fn status_pill(label: impl Into<String>, tone: Tone) -> Div {
     div()

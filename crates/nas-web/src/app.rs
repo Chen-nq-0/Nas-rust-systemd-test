@@ -6944,6 +6944,7 @@ impl Prototype {
     }
 
     fn render_network_live(&self, _cx: &mut Context<Self>) -> impl IntoElement {
+        let p = theme::v3();
         let mut page_actions = vec![(
             "network-reload".to_owned(),
             "刷新网络".to_owned(),
@@ -7015,114 +7016,167 @@ impl Prototype {
                     .filter(|address| address.interface == interface.name)
                     .map(|address| format!("{}/{}", address.address, address.prefix_len))
                     .collect();
-                let mut card = div()
-                    .w_full()
+                let state = interface
+                    .operstate
+                    .clone()
+                    .unwrap_or_else(|| "未知".to_owned());
+                let is_up =
+                    state == "up" || (state == "unknown" && interface.carrier == Some(true));
+                let tone = if is_up {
+                    neon::Tone::Green
+                } else if state == "down" || state == "lowerlayerdown" || state == "notpresent" {
+                    neon::Tone::Red
+                } else {
+                    neon::Tone::Muted
+                };
+                let io = self
+                    .metrics
+                    .as_ref()
+                    .and_then(|m| m.network.as_ref())
+                    .and_then(|nets| nets.iter().find(|n| n.name == interface.name));
+                let card = neon::panel()
                     .flex()
                     .flex_col()
-                    .gap_1()
-                    .p(px(16.))
-                    .border_1()
-                    .border_color(rgb(shell::border()))
-                    .rounded(px(12.))
-                    .bg(rgb(shell::panel()))
+                    .gap_3()
+                    .p(px(theme::V3_SPACE_5))
                     .child(
                         div()
+                            .w_full()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_3()
+                            .child(neon::status_dot(tone, is_up))
+                            .child(
+                                div()
+                                    .text_size(px(theme::V3_FS_17))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(p.t1))
+                                    .child(interface.name.clone()),
+                            )
+                            .when(interface.name == "lo", |row| {
+                                row.child(neon::pill("环回", neon::Tone::Muted))
+                            })
+                            .child(neon::pill(
+                                if is_up {
+                                    "UP".to_owned()
+                                } else if state == "down" {
+                                    "DOWN".to_owned()
+                                } else {
+                                    state.to_uppercase()
+                                },
+                                tone,
+                            ))
+                            .when_some(interface.speed_mbps, |row, mbps| {
+                                row.child(neon::mono(
+                                    if mbps >= 1000 {
+                                        format!("{:.1} Gbps", mbps as f64 / 1000.0)
+                                    } else {
+                                        format!("{mbps} Mbps")
+                                    },
+                                    theme::V3_FS_13,
+                                    p.t2,
+                                ))
+                            })
+                            .when(interface.carrier == Some(false), |row| {
+                                row.child(neon::pill("无载波", neon::Tone::Red))
+                            }),
+                    )
+                    .when(!addresses.is_empty(), |card| {
+                        card.child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2()
+                                .children(addresses.iter().enumerate().map(|(i, addr)| {
+                                    neon::mono(
+                                        addr.clone(),
+                                        if i == 0 {
+                                            theme::V3_FS_14
+                                        } else {
+                                            theme::V3_FS_12
+                                        },
+                                        if i == 0 { p.t1 } else { p.t3 },
+                                    )
+                                })),
+                        )
+                    })
+                    .when_some(io, |card, io| {
+                        card.child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_3()
+                                .child(neon::mono(
+                                    format!("↓ {}", neon::format_rate(io.receive_bytes_per_second)),
+                                    theme::V3_FS_13,
+                                    p.t2,
+                                ))
+                                .child(neon::mono(
+                                    format!(
+                                        "↑ {}",
+                                        neon::format_rate(io.transmit_bytes_per_second)
+                                    ),
+                                    theme::V3_FS_13,
+                                    p.t2,
+                                )),
+                        )
+                    })
+                    .child(
+                        div()
+                            .w_full()
                             .flex()
                             .flex_wrap()
                             .items_center()
                             .gap_2()
-                            .child(
-                                div()
-                                    .text_size(px(15.))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child(interface.name.clone()),
-                            )
-                            .when(interface.name == "lo", |row| {
-                                row.child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(rgb(shell::muted()))
-                                        .child("环回"),
-                                )
-                            })
-                            .when(interface.name != "lo", |row| {
-                                row.child({
-                                    let state = interface
-                                        .operstate
-                                        .clone()
-                                        .unwrap_or_else(|| "未知".to_owned());
-                                    let color = match state.as_str() {
-                                        "up" => shell::success(),
-                                        "down" | "lowerlayerdown" | "notpresent" => shell::danger(),
-                                        _ => shell::muted(),
-                                    };
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .min_h(px(20.))
-                                        .px(px(8.))
-                                        .rounded_full()
-                                        .border_1()
-                                        .border_color(rgb(color))
-                                        .bg(rgb(shell::subtle()))
-                                        .text_size(px(11.))
-                                        .text_color(rgb(color))
-                                        .child(state)
-                                })
-                            })
-                            .when(interface.carrier == Some(false), |row| {
-                                row.child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(rgb(shell::danger()))
-                                        .child("无载波"),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(shell::muted()))
+                            .text_size(px(theme::V3_FS_11))
+                            .text_color(rgb(p.ident))
                             .child(format!(
-                                "MAC {} · MTU {} · 速率 {} · 双工 {}",
-                                interface.mac.clone().unwrap_or_else(|| "未知".to_owned()),
+                                "MAC {}",
+                                interface.mac.clone().unwrap_or_else(|| "未知".to_owned())
+                            ))
+                            .child("·")
+                            .child(format!(
+                                "MTU {}",
                                 interface
                                     .mtu
-                                    .map(|value| value.to_string())
-                                    .unwrap_or_else(|| "未知".to_owned()),
-                                interface
-                                    .speed_mbps
-                                    .map(|value| format!("{value} Mbps"))
-                                    .unwrap_or_else(|| "未知".to_owned()),
-                                interface
-                                    .duplex
-                                    .clone()
+                                    .map(|v| v.to_string())
                                     .unwrap_or_else(|| "未知".to_owned())
-                            )),
+                            ))
+                            .when(interface.duplex.is_some(), |row| {
+                                row.child("·").child(format!(
+                                    "双工 {}",
+                                    interface.duplex.clone().unwrap_or_default()
+                                ))
+                            }),
                     );
-                if !addresses.is_empty() {
-                    let mut address_block = div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .text_sm()
-                        .text_color(rgb(shell::muted()))
-                        .child("地址");
-                    for address in &addresses {
-                        address_block = address_block.child(div().text_sm().child(address.clone()));
-                    }
-                    card = card.child(address_block);
-                }
                 interfaces = interfaces.child(motion::card_in(
                     format!("network-{}", interface.name),
                     index,
-                    card.hover(|style| style.shadow_md()),
+                    card.hover(|mut style| {
+                        style.box_shadow = Some(neon::panel_hover_shadow());
+                        style
+                    }),
                 ));
             }
         }
 
-        let mut routes = div().w_full().flex().flex_col().gap_1();
+        let mut routes = neon::panel()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p(px(theme::V3_SPACE_5))
+            .child(
+                div()
+                    .text_size(px(theme::V3_FS_17))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.t1))
+                    .child("路由表"),
+            );
         if let Some(overview) = &self.network {
             if overview.routes.is_empty() {
                 routes = routes.child(
@@ -7140,37 +7194,25 @@ impl Prototype {
                         .flex_wrap()
                         .items_center()
                         .gap_2()
-                        .p(px(8.))
+                        .py(px(theme::V3_SPACE_2))
                         .border_b_1()
-                        .border_color(rgb(shell::border()))
-                        .child(
-                            div()
-                                .min_w(px(180.))
-                                .flex_1()
-                                .text_size(px(12.))
-                                .child(format!("{} {}", route.family, route.destination)),
-                        )
+                        .border_color(rgb(p.hair))
+                        .child(neon::mono(
+                            format!("{} {}", route.family, route.destination),
+                            theme::V3_FS_12,
+                            p.t1,
+                        ))
                         .when(route.default, |row| {
-                            row.child(
-                                div()
-                                    .text_sm()
-                                    .text_color(rgb(shell::success()))
-                                    .child("默认"),
-                            )
+                            row.child(neon::pill("默认", neon::Tone::Green))
                         })
                         .child(
                             div()
-                                .text_sm()
-                                .text_color(rgb(shell::muted()))
+                                .text_size(px(theme::V3_FS_11))
+                                .text_color(rgb(p.ident))
                                 .child(format!(
-                                    "网关 {} · 设备 {} · 表 {} · metric {}",
+                                    "via {} · {}",
                                     route.gateway.clone().unwrap_or_else(|| "-".to_owned()),
-                                    route.device.clone().unwrap_or_else(|| "-".to_owned()),
-                                    route.table.clone().unwrap_or_else(|| "-".to_owned()),
-                                    route
-                                        .metric
-                                        .map(|value| value.to_string())
-                                        .unwrap_or_else(|| "-".to_owned())
+                                    route.device.clone().unwrap_or_else(|| "-".to_owned())
                                 )),
                         ),
                 );
@@ -7179,43 +7221,107 @@ impl Prototype {
 
         let dns = self.network.as_ref().map(|overview| {
             div()
-                .w_full()
+                .flex_1()
+                .min_w(px(260.))
                 .flex()
                 .flex_col()
-                .gap_1()
-                .p(px(16.))
-                .rounded(px(10.))
+                .gap_2()
+                .p(px(theme::V3_SPACE_5))
+                .rounded(px(theme::V3_RADIUS_XL))
                 .border_1()
-                .border_color(rgb(shell::border()))
-                .bg(rgb(shell::panel()))
+                .border_color(rgb(p.hair))
+                .bg(rgb(p.surface))
                 .child(
                     div()
-                        .text_size(px(14.))
+                        .text_size(px(theme::V3_FS_17))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(format!("DNS（{}）", overview.dns.source)),
+                        .text_color(rgb(p.t1))
+                        .child("DNS"),
                 )
-                .child(div().text_sm().child(format!(
-                    "服务器 {}",
+                .child(div().flex().flex_col().gap_1().children(
                     if overview.dns.nameservers.is_empty() {
-                        "未配置".to_owned()
+                        vec![neon::mono("未配置".to_owned(), theme::V3_FS_13, p.t3)]
                     } else {
-                        overview.dns.nameservers.join(", ")
-                    }
-                )))
+                        overview
+                            .dns
+                            .nameservers
+                            .iter()
+                            .map(|ns| neon::mono(ns.clone(), theme::V3_FS_13, p.t1))
+                            .collect()
+                    },
+                ))
                 .child(
                     div()
-                        .text_sm()
-                        .text_color(rgb(shell::muted()))
+                        .text_size(px(theme::V3_FS_11))
+                        .text_color(rgb(p.ident))
                         .child(format!(
-                            "搜索域 {}",
+                            "搜索域 {} · 来源 {}",
                             if overview.dns.search.is_empty() {
                                 "未配置".to_owned()
                             } else {
                                 overview.dns.search.join(", ")
-                            }
+                            },
+                            overview.dns.source
                         )),
                 )
         });
+
+        // 防火墙面板：nftables 规则数或「未启用」，不显示错误堆栈。
+        let firewall_panel = {
+            let (label, tone, detail) = match (&self.firewall, &self.firewall_error) {
+                (Some(fw), _) if fw.rule_count > 0 => (
+                    format!("{} 条规则", fw.rule_count),
+                    neon::Tone::Green,
+                    if fw.truncated {
+                        "规则集超过解析上限，结果已裁剪".to_owned()
+                    } else {
+                        format!("{} 张表", fw.tables.len())
+                    },
+                ),
+                (Some(_), _) => (
+                    "未启用".to_owned(),
+                    neon::Tone::Muted,
+                    "当前主机没有 nftables 规则".to_owned(),
+                ),
+                (None, Some(_)) => (
+                    "读取失败".to_owned(),
+                    neon::Tone::Amber,
+                    "无法读取 nftables 状态，可稍后刷新".to_owned(),
+                ),
+                (None, None) => (
+                    "读取中".to_owned(),
+                    neon::Tone::Muted,
+                    "正在读取 nftables 状态".to_owned(),
+                ),
+            };
+            neon::panel()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p(px(theme::V3_SPACE_5))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_size(px(theme::V3_FS_17))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(rgb(p.t1))
+                                .child("防火墙"),
+                        )
+                        .child(div().flex_1())
+                        .child(neon::pill(label, tone)),
+                )
+                .child(
+                    div()
+                        .text_size(px(theme::V3_FS_12))
+                        .text_color(rgb(p.t2))
+                        .child(detail),
+                )
+        };
 
         div()
             .w_full()
@@ -7249,9 +7355,26 @@ impl Prototype {
                         .child(motion::skeleton(260., 14.)),
                 )
             })
-            .child(shell::section_title("网卡"))
+            .child(
+                div()
+                    .text_size(px(theme::V3_FS_17))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.t1))
+                    .mt(px(theme::V3_SPACE_2))
+                    .child("接口"),
+            )
             .child(interfaces)
-            .children(dns)
+            // 路由表与 DNS 并排两栏（窄屏自动换行）。
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .gap_3()
+                    .child(routes.flex_1().min_w(px(320.)))
+                    .children(dns),
+            )
+            .child(firewall_panel)
             .child(shell::section_title("连接计数"))
             .child(match &self.network {
                 Some(overview) => div()
@@ -7296,12 +7419,8 @@ impl Prototype {
                     .child("尚未读取连接计数。")
                     .into_any_element(),
             })
-            .child(shell::section_title("路由"))
-            .child(routes)
             .child(shell::section_title("networkd 配置"))
             .child(self.render_networkd_section())
-            .child(shell::section_title("防火墙"))
-            .child(self.render_firewall_section())
             .child(shell::section_title("网络服务"))
             .child(self.render_network_services_section())
             .children(
@@ -7643,6 +7762,8 @@ impl Prototype {
         rows
     }
 
+    /// 防火墙规则详情（表格级）。当前网络页用摘要面板，此函数保留给后续详情视图。
+    #[allow(dead_code)]
     fn render_firewall_section(&self) -> impl IntoElement {
         let mut rows = div().w_full().flex().flex_col().gap_2();
         if let Some(body) = &self.firewall {
