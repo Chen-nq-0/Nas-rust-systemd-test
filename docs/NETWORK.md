@@ -98,6 +98,9 @@ M8 按「先只读、再候选配置、最后受控变更」推进；任何网�
   一个现有接口，且第一阶段只允许 `.network` 文件。
 - 测试模式仅由 `NAS_NETWORK_TEST_ROOT` 等环境变量启用（把配置/备份/状态指向沙箱、替换 reload 命令），
   生产 systemd 单元不设置这些变量。
+- 正式环境永久只读：release 构建默认关闭网络写路径（`NASD_NETWORK_WRITE` 未设置时
+  `preview/apply/confirm/rollback` 返回 404）；只有 netns/维护窗口显式设 `NASD_NETWORK_WRITE=1`
+  才启用。部署验收必须复核写路由 404。
 
 
 分步状态：

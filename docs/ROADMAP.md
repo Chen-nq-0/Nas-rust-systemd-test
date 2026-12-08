@@ -239,28 +239,35 @@ M8、M9 不变。
   M3     已完成   2026-12-08 概览、磁盘、网卡、温度、关键服务、图表及 SSE 恢复通过验收
   M4     已完成   2026-12-08 文件中心：浏览/分页/排序、分片上传、下载、预览、回收站与安全校验通过
   M5     已完成   2026-12-08 存储中心：磁盘/分区/UUID/容量、SMART 经特权助手、受控挂载与安全设计；正式部署待授权
-  M6     已完成   2026-12-08 受管账号、共享组、共享 CRUD、ACL 与真实 SMB 读写通过验收；M4/M5/M6 均未部署到正式服务
+  M6     已完成   2026-12-08 14:36 已部署（`72646c9`，`_sqlx_migrations` 6 条含 0006 shares）；受管账号/共享/ACL 与真实 SMB 读写通过验收
   M7     已取消   2026-12-08 用户明确不需要 Docker/容器化应用；编号保留，M8/M9 不变
-  M8     已完成   2026-12-08 只读网络中心、候选事务与自动回滚（netns 验收）；正式服务仍未部署
+  M8     已完成   2026-12-08 只读网络中心、候选事务与自动回滚（netns 验收）；正式服务已部署后续构建（见部署状态）
   M9     已完成   2026-12-08 设计令牌与主题、通知中心、任务/审计/日志、运维与安全文档、6 分钟压力与重启验收；TLS 与多天长期运行待部署后验证
 
 ### 部署状态（2026-12-08 15:10 实际核对）
 
-- 正式服务实际运行的是包含 M4/M5/M6 与 M8 只读块的构建：`/usr/lib/rust-nas` 安装于 14:36，
-  服务于 14:40 启动；OpenAPI 含 `/api/v1/network/overview`，不含 `/api/v1/network/networkd` 与
-  `/api/v1/system/logs`；`shares` 表存在，数据库迁移版本 **6**；前端
-  `nas-web-983f0cf64cf59005_bg.wasm`；`nasd` sha256 `8dab6035…`、`nas-privd` sha256 `1617cff4…`。
-  代码等价于 `5883dee`（`72646c9` 只改文档）。
-- 此前记录的“M3 `a0573b4`、迁移版本 5”已过期；13:07 的未授权 M6 部署与回滚记录保留为历史。
-- **2026-12-08 15:00 部署 M8+M9**：代码 `8611cc5`，备份 `20261208-150035-m8m9`，迁移 6；
+- **2026-12-08 14:36 首次部署 M6（`72646c9`，M6 + M8 只读块）**：备份
+  `/var/backups/rust-nas/20261208-143526-m6-deploy`；`nasd` sha256
+  `8dab6035bc666be4bc84c535e8aa88c6d463fe15fbf5b31d8921e32a1836d25d`，`nas-privd`
+  `1617cffdfaef616af368552b441c864c7ef221a6c973a9a23c7ec88b77a6aaed`；服务于 14:40 启动；
+  `_sqlx_migrations` 由 5 条增至 **6 条**（新增 `6:shares`），`shares` 表已建；
+  OpenAPI 已出现 `/api/v1/shares`、`/api/v1/linux-users`，匿名 401。
+- **2026-12-08 16:15 实测当前正式服务**（按实测记录，不沿用口头版本）：`nasd` sha256
+  `ef32303a…`、`nas-privd` `7bf192e3…`、前端 `nas-web-ba157f80f33bf8f0_bg.wasm`；
+  OpenAPI 56 条路由；`_sqlx_migrations` 6 条且 `shares` 表存在；health 200。
+  该构建包含 M8 全部、M9、macOS UI 与统一动效，并**包含** `/network/networkd/preview|apply`
+  等写路由（匿名 401，管理员 + `x-nas-confirm` + 审计 + 120 秒回滚）。若要求正式环境永久只读，
+  必须部署带只读开关的构建并复核 404（见 D025）；在此之前不应声称写路径不存在。
+- 此前记录的“M3 `a0573b4`、`_sqlx_migrations` 5 条”已过期；13:07 的未授权 M6 部署与回滚记录保留为历史。
+- **2026-12-08 15:00 部署 M8+M9**：代码 `8611cc5`，备份 `20261208-150035-m8m9`，`_sqlx_migrations` 6 条（含 `0006_shares`，`shares` 表存在）；
   health 200、新路由 401、wasm `nas-web-6d90a6653eab68ba_bg.wasm` 200，无回滚。
 - **2026-12-08 15:13 部署界面统一**：代码 `fc4fc9f` + UI 文档 `f77fd1b`，备份 `20261208-151343-m8m9`，
-  迁移 6；health 200、wasm `nas-web-81fca93914e910bb_bg.wasm` 200，8080 页面可渲染，无回滚。
+  `_sqlx_migrations` 6 条（含 `0006_shares`，`shares` 表存在）；health 200、wasm `nas-web-81fca93914e910bb_bg.wasm` 200，8080 页面可渲染，无回滚。
 - **2026-12-08 15:29 部署 macOS 风格 UI**：代码 `b602b55`、UI 规范 `1678bd9`，备份
-  `20261208-152938-m8m9`，迁移 6；health 200、wasm `nas-web-5d87247c32a606a2_bg.wasm` 200，
+  `20261208-152938-m8m9`，`_sqlx_migrations` 6 条（含 `0006_shares`，`shares` 表存在）；health 200、wasm `nas-web-5d87247c32a606a2_bg.wasm` 200，
   8080 页面可渲染，无回滚。
 - **2026-12-08 15:43 部署统一动效**：代码 `befbf3e`、动效规范/验收 `32400a9`，备份
-  `20261208-154302-m8m9`，迁移 6；health 200、wasm `nas-web-ba157f80f33bf8f0_bg.wasm` 200，无回滚。
+  `20261208-154302-m8m9`，`_sqlx_migrations` 6 条（含 `0006_shares`，`shares` 表存在）；health 200、wasm `nas-web-ba157f80f33bf8f0_bg.wasm` 200，无回滚。
 - 当前正式服务包含 M8 全部、M9、macOS 风格界面与统一动效（页面转场、侧栏滑动、卡片 stagger、
   数字滚动、柱状生长、骨架高光、Toast、执行脉冲、减少动效降级）；`nasd` sha256 `ef32303a…`、
   `nas-privd` `7bf192e3…`。后续升级仍需用户明确授权，并按里程碑部署。

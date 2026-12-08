@@ -1,6 +1,7 @@
 # M4–M8 部署与回滚清单（待授权执行）
 
-范围：把正式服务从当前构建（M4–M6 + M8 只读块，数据库迁移版本 6）升级到包含 M8 全部网络中心与 M9 产品化层的版本（M7 已取消）。
+范围：把正式服务从当前构建升级到包含 M8 全部网络中心、M9 与 macOS UI/动效的版本（M7 已取消）。
+部署前必须按《部署状态》核对实机二进制/wasm/OpenAPI/`_sqlx_migrations`，不要沿用口头版本。
 本清单只描述步骤，**未执行**；所有 root 操作需要用户明确授权。
 
 ## 1. 前置检查
@@ -15,7 +16,9 @@
 - [ ] 重新构建并记录摘要（不要在部署时使用来历不明的二进制）：
       `mise run check && mise run release`，保存 `sha256sum target/release/nasd target/release/nas-privd`
       与 `crates/nas-web/dist` 的 wasm 文件名。
-- [ ] 确认 migrations 为 `0001`–`0006`；M4/M5/M8 未新增 migration，M6 新增 `shares` 表。
+- [ ] 确认 `migrations/` 为 `0001`–`0006`；M6 新增 `0006_shares.sql`，其余里程碑未新增 migration。
+      本项目用 sqlx 管理迁移，**不写 `PRAGMA user_version`**；迁移状态以 `_sqlx_migrations` 记录数 +
+      `shares` 等目标表是否存在为准。
 - [ ] 确认 `/data` 剩余空间足够存放备份（二进制约 13 MB、前端约 17 MB、数据库按实际大小）。
 - [ ] 确认 `/data/files` 不存在或为空（首次部署会创建，属主 `nasd:nasd`，权限 `0750`）。
 - [ ] 确认 `/data/mnt` 不存在（首次部署会创建，权限 `0755`）。
@@ -60,6 +63,7 @@ sudo deploy/install.sh
       `-/var/lib/rust-nas/network-transactions`。
 - [ ] 核对 `/etc/rust-nas/nasd.env` 的 `NASD_LISTEN`、`NASD_DB_PATH`、`NASD_WEB_DIST`、
       `NASD_PRIVD_SOCKET`、`NASD_FILES_ROOT=/data/files`；该文件为 `0640 root:nasd`，需 root 查看。
+      `NASD_FILES_ROOT` 缺失会导致文件接口 503，`deploy/config/nasd.env.example` 已提供默认值。
 - [ ] 核对 `/etc/rust-nas/privd.env` 的 `NAS_PRIVD_ALLOWED_UID` 等于 `id -u nasd`。
 - [ ] 核对 `/data/files` 属主与权限、`/data/mnt` 与 `/data/shares` 权限。
 - [ ] 核对 `/etc/samba/rust-nas.conf` 存在且 `testparm -s` 通过；`smb.service` 运行中。
@@ -82,8 +86,9 @@ journalctl -u nas-privd -u nasd -n 50 --no-pager
 - [ ] `GET /api/v1/shares` 返回 `samba.installed=true`；创建测试共享后 `testparm` 通过、`smbclient` 授权读写成功。
 - [ ] 局域网浏览器：登录、存储页渲染、SMART 查询、文件页浏览与上传/下载各一次。
 - [ ] 网络页：网卡/地址/路由/DNS/连接计数、networkd 列表、防火墙摘要、三个网络服务状态渲染正常。
-- [ ] 网络候选预览：对 `enp1s0` 或 `lo` 生成候选，必须被“承载管理会话/默认路由/loopback”拒绝；
-      确认没有写入 `/etc/systemd/network`。
+- [ ] 正式环境网络写路径必须关闭：`POST /api/v1/network/networkd/preview` 与
+      `/apply` 返回 **404**（`NASD_NETWORK_WRITE` 未开启）；写路径只在 `ip netns` 验收。
+- [ ] 若确需演练，显式设 `NASD_NETWORK_WRITE=1` 并在维护窗口内完成；结束后恢复 0 并复核 404。
 - [ ] 审计页“运行日志”能读取 `nasd.service` 与 `nas-privd.service` 的最近 200 行。
 - [ ] 主题切换（跟随系统/浅色/深色）与通知中心可用；刷新后主题偏好保留。
 - [ ] 审计页能看到本次部署后的登录与文件操作记录。
@@ -186,6 +191,28 @@ sudo rm -rf /usr/lib/rust-nas /usr/share/rust-nas
 
 ## 12. 部署后记录
 
-- [ ] 在 `/home/Agonie/acceptance/` 新增本次部署记录：时间、提交、备份路径、二进制与 wasm 摘要、
-      验证结果、回滚状态。
-- [ ] 更新 `docs/ROADMAP.md` 的部署说明与 `docs/DECISIONS.md`（若部署方式有变化）。
+### 2026-12-08 14:36 首次部署 M6（`72646c9`，M6 + M8 只读块）
+
+- 提交：`72646c9`（`5883dee` 的文档提交；代码等价）。
+- 备份：`/var/backups/rust-nas/20261208-143526-m6-deploy`。
+- `nasd` sha256：`8dab6035bc666be4bc84c535e8aa88c6d463fe15fbf5b31d8921e32a1836d25d`。
+- `nas-privd` sha256：`1617cffdfaef616af368552b441c864c7ef221a6c973a9a23c7ec88b77a6aaed`。
+- 前端：`nas-web-983f0cf64cf59005_bg.wasm`（当时构建）。
+- 迁移：`_sqlx_migrations` 由 5 条增至 **6 条**（新增 `6:shares`），`shares` 表已建。
+- 核验：`/api/v1/shares`、`/api/v1/linux-users` 已上线且匿名 401；`smb.service` active；
+  `testparm` 通过；服务 14:40 启动。
+- 回滚：无（未触发）。
+
+### 2026-12-08 16:15 当前实机复核（待部署方确认目标版本）
+
+- 实测 `nasd` `ef32303a…`、`nas-privd` `7bf192e3…`、前端 `nas-web-ba157f80…`、OpenAPI 56 条路由；
+  `_sqlx_migrations` 6 条、`shares` 表存在、health 200。
+- 该构建包含 M8 全部/M9/macOS UI/动效，并包含网络写路由（匿名 401，管理员 + 二次确认 + 审计 + 回滚）。
+- 若正式环境要求永久只读，需部署带 `NASD_NETWORK_WRITE=0`（release 默认关闭）的构建并确认写路由 404；
+  在完成前不得声称写路径不存在。
+
+### 记录模板（下次部署）
+
+- [ ] 时间、提交、备份路径、二进制与 wasm sha256、`_sqlx_migrations` 记录数与目标表、验证结果、回滚状态。
+- [ ] 核对 `NASD_FILES_ROOT=/data/files`（属主 `nasd:nasd 0750`），文件接口不再返回 503。
+- [ ] 更新 `docs/ROADMAP.md` 部署说明与 `docs/DECISIONS.md`（若部署方式有变化）。
