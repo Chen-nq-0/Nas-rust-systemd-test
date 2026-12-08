@@ -788,7 +788,7 @@ impl Prototype {
             }),
             share_path_field: cx.new(|cx| {
                 TextField::with_options(
-                    "路径，例如 /data/files/media",
+                    "路径，例如 /data/nas/media",
                     "nas-shares-path",
                     false,
                     Some("nas-box-shares-path"),
@@ -3567,7 +3567,7 @@ fn nav_control(
     //   底层 absolute inset_0 = 半透明青底 + 左侧发光竖条
     //   上层 relative         = 图标 + 文字
     // 底色用 8% 青（0x22d3ee14），比 10% 更淡，避免整块感。
-    let mut item = div()
+    let item = div()
         .id(id)
         .relative()
         .flex()
@@ -3585,32 +3585,8 @@ fn nav_control(
                 style
             })
         });
-
-    // 底层：选中背景 + 左侧竖条（absolute，永远在内容之下）。
-    if current {
-        item = item.child(
-            div()
-                .absolute()
-                .inset_0()
-                .rounded(px(theme::V3_RADIUS_MD))
-                .bg(rgba(0x22d3ee14))
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(0.))
-                        .top(px(8.))
-                        .bottom(px(8.))
-                        .w(px(3.))
-                        .rounded(px(2.))
-                        .bg(rgb(theme::NEON_CYAN))
-                        .shadow(vec![
-                            gpui::BoxShadow::new(px(0.), px(0.), rgba(0xaa22d3ee).into())
-                                .blur_radius(px(8.))
-                                .spread_radius(px(0.)),
-                        ]),
-                ),
-        );
-    }
+    // 选中背景与发光竖条由 motion::nav_indicator 统一绘制（单一层、可滑动），
+    // 这里只负责文字与图标颜色，避免两层背景叠加。
 
     // 上层：内容用 relative，保证绘制在背景之上。
     item.child(
@@ -3729,14 +3705,16 @@ impl Render for Prototype {
         };
         let compact = shell::compact(window);
         let admin = self.is_admin();
+        let current_index = Route::ALL
+            .iter()
+            .position(|candidate| *candidate == self.route)
+            .unwrap_or(0);
         let navigation = div()
             .relative()
             .flex()
             .gap_2()
             .when(compact, |nav| nav.flex_wrap())
             .when(!compact, |nav| nav.flex_col())
-            // 旧的滑动高亮条已移除：它用高饱和青色实心块 + 硬编码行高计算位置，
-            // 与新选中态（半透明青底 + 左侧发光竖条）叠加会形成错位亮块。
             .children(
                 Route::ALL
                     .into_iter()
@@ -3758,6 +3736,11 @@ impl Render for Prototype {
                         })
                         .on_click(move |_, _, _| platform::navigate(route.path()))
                     }),
+            )
+            // 选中指示器放在最后：作为 absolute 层绘制在所有导航项之上，
+            // 避免被后续 sibling 覆盖。compact（换行）无固定行高，退回不滑动。
+            .children(
+                (!compact).then(|| motion::nav_indicator(self.previous_route_index, current_index)),
             )
             // 侧栏底部设置入口：轻量文字项，与导航项样式区分开。
             .child(
@@ -6653,7 +6636,7 @@ impl Prototype {
                                 div()
                                     .text_size(px(theme::V3_FS_11))
                                     .text_color(rgb(p.t3))
-                                    .child("必须位于 /data/files 或 /data/shares 之下"),
+                                    .child("必须位于 /data/nas 之下"),
                             ),
                     )
                     // 访问组：从底部独立区块移入表单，与说明文案一致。

@@ -73,39 +73,59 @@ pub(crate) fn card_in(id: impl Into<ElementId>, index: usize, card: Div) -> AnyE
     .into_any_element()
 }
 
-/// 侧栏选中指示条：从旧项弹性滑到新项（高度 44、间距 8）。
-/// 旧的滑动高亮条。当前选中态改用半透明底 + 左侧竖条，
-/// 此函数保留供将来需要「滑动块」效果的场景使用。
-#[allow(dead_code)]
+/// 侧栏选中指示器：从 `from` 行滑到 `to` 行。
+///
+/// 整个指示器（半透明青底 + 左侧发光竖条）作为一个 absolute 层，
+/// 用 `with_animation` 对 y 偏移做插值，因此滑动过程是连续的，
+/// 不会出现「两个高亮叠加」。
+///
+/// `row` 与 `gap` 必须与导航项的实际尺寸一致（见 `nav_control` 的 min_h 与容器 gap）。
+/// 减少动效时直接落在目标位置，不做插值。
 pub(crate) fn nav_indicator(from: usize, to: usize) -> AnyElement {
-    let row = 44.0;
-    let gap = 8.0;
-    let from_y = from as f32 * (row + gap);
-    let to_y = to as f32 * (row + gap);
-    let base = div()
-        .absolute()
-        .left_0()
-        .right_0()
-        .top(px(if theme::reduced_motion() {
-            to_y
-        } else {
-            from_y
-        }))
-        .h(px(row))
-        .rounded_lg()
-        .bg(rgb(theme::v3().accent));
+    const ROW: f32 = 40.;
+    const GAP: f32 = 8.;
+    let from_y = from as f32 * (ROW + GAP);
+    let to_y = to as f32 * (ROW + GAP);
+
+    let indicator = |y: f32| {
+        div()
+            .absolute()
+            .left(px(0.))
+            .right(px(0.))
+            .top(px(y))
+            .h(px(ROW))
+            .rounded(px(theme::V3_RADIUS_MD))
+            // 半透明青底（与 nav_control 选中态一致）
+            .bg(rgba(0x22d3ee14))
+            .child(
+                // 左侧 3px 发光竖条，跟随指示器一起滑动。
+                div()
+                    .absolute()
+                    .left(px(0.))
+                    .top(px(8.))
+                    .bottom(px(8.))
+                    .w(px(3.))
+                    .rounded(px(2.))
+                    .bg(rgb(theme::NEON_CYAN))
+                    .shadow(vec![
+                        gpui::BoxShadow::new(px(0.), px(0.), rgba(0xaa22d3ee).into())
+                            .blur_radius(px(8.))
+                            .spread_radius(px(0.)),
+                    ]),
+            )
+    };
+
     if theme::reduced_motion() || from == to {
-        return base.into_any_element();
+        return indicator(to_y).into_any_element();
     }
-    base.with_animation(
-        ("nas-nav-indicator", to),
-        Animation::new(Duration::from_millis(280)),
-        move |bar, delta| {
-            let progress = ease_standard(delta);
-            bar.top(px(from_y + (to_y - from_y) * progress))
-        },
-    )
-    .into_any_element()
+
+    indicator(from_y)
+        .with_animation(
+            ("nas-nav-indicator", to),
+            Animation::new(Duration::from_millis(280)).with_easing(ease_out),
+            move |bar, delta| bar.top(px(from_y + (to_y - from_y) * delta)),
+        )
+        .into_any_element()
 }
 
 thread_local! {
