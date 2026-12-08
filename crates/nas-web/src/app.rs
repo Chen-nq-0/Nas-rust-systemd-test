@@ -6027,7 +6027,7 @@ impl Prototype {
         if admin {
             actions.push((
                 "shares-create-ask".to_owned(),
-                "创建共享".to_owned(),
+                "新建共享".to_owned(),
                 RowActionKind::SharesAskCreate,
             ));
             actions.push((

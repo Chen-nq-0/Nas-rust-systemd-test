@@ -198,14 +198,18 @@ pub(super) fn layout(
                         .shadow(neon::title_glow())
                         .child(title),
                 )
-                .child(neon::status_pill(
-                    status.label(),
-                    match status {
-                        ServerStatus::Ready(_) => neon::Tone::Green,
-                        ServerStatus::Unavailable => neon::Tone::Red,
-                        _ => neon::Tone::Muted,
-                    },
-                ))
+                // 标题行状态胶囊：共享页自带「Samba 运行中 · 已加载 N 个共享」，
+                // 这里不再重复，避免同一件事两处两种语言。
+                .children((title != "共享").then(|| {
+                    neon::status_pill(
+                        status.label(),
+                        match status {
+                            ServerStatus::Ready(_) => neon::Tone::Green,
+                            ServerStatus::Unavailable => neon::Tone::Red,
+                            _ => neon::Tone::Muted,
+                        },
+                    )
+                }))
                 // 页面主动作贴右上角（如「刷新」），符合常规后台操作习惯。
                 .children(
                     header_action
