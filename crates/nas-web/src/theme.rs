@@ -199,6 +199,12 @@ pub struct V3Palette {
     pub t3: u32,
     /// 长串标识符（UUID / 序列号 / 通电时间）专用，比 t3 再亮一档。
     pub ident: u32,
+    /// 细元素凹槽底色（进度条轨道、骨架屏、折线槽、滚动条槽）。
+    ///
+    /// **不要用 `sunken`**：sunken(#0B0E15) 比面板(#0F121B) 还暗，
+    /// 每通道只差 4–6，人眼在深色屏上无法辨识「这里有个元素」。
+    /// 本值取 #263041（用户指定死值），与面板差 ≥ 15。
+    pub track: u32,
     /// 弹窗遮罩（纯半透明黑，不用 backdrop-filter）。
     pub scrim: u32,
     /// 主强调色（青）。
@@ -230,6 +236,7 @@ pub const V3_DARK: V3Palette = V3Palette {
     t2: 0x9aa5b6,
     t3: 0x7a8496,
     ident: 0x8b96a8,
+    track: 0x263041,
     scrim: 0x020408c7,
     accent: NEON_CYAN,
     green: NEON_GREEN,
@@ -257,6 +264,7 @@ pub const V3_LIGHT: V3Palette = V3Palette {
     t2: 0x52627a,
     t3: 0x8494ac,
     ident: 0x6b7a94,
+    track: 0xe6ebf3,
     scrim: 0x0f172ac6,
     accent: 0x0891b2,
     green: 0x059669,

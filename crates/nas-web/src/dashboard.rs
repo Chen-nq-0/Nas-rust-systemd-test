@@ -282,7 +282,8 @@ fn trend(values: impl Iterator<Item = Option<f64>>, accent: u32) -> Div {
             div()
                 .w_full()
                 .h(px(56.))
-                .bg(rgb(theme::v3().sunken))
+                // 折线槽是「细元素」，用 track 而不是 sunken。
+                .bg(rgb(theme::v3().track))
                 .rounded(px(theme::V3_RADIUS_SM))
                 .overflow_hidden()
                 .child(body),

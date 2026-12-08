@@ -170,7 +170,8 @@ pub(crate) fn skeleton(width: f32, height: f32) -> AnyElement {
         .w(px(width))
         .h(px(height))
         .rounded(px(theme::V3_RADIUS_XS))
-        .bg(rgb(theme::v3().sunken))
+        // 骨架屏是「细元素」，用 track 而不是 sunken（后者比面板还暗）。
+        .bg(rgb(theme::v3().track))
         .overflow_hidden()
         .relative();
     if theme::reduced_motion() {
@@ -221,7 +222,8 @@ pub(crate) fn progress_bar() -> AnyElement {
         .w_full()
         .h(px(4.))
         .rounded_full()
-        .bg(rgb(theme::v3().sunken))
+        // 进度条轨道是「细元素」，用 track（与面板差 ≥15）。
+        .bg(rgb(theme::v3().track))
         .overflow_hidden()
         .relative();
     if theme::reduced_motion() {
