@@ -81,7 +81,8 @@ mod tests {
                 .fetch_one(&restarted)
                 .await?;
         assert_eq!(value, "persisted");
-        assert_eq!(applied, 5);
+        // 0001–0006：应用设置、认证、审计、任务、账户、共享。
+        assert_eq!(applied, 6);
         restarted.close().await;
         Ok(())
     }

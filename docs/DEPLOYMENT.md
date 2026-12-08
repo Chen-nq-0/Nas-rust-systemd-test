@@ -6,6 +6,7 @@
 ## 1. 前置检查
 
 - [ ] 用户批准本次部署与维护窗口。
+- [ ] **不要直接部署当前 main**：M6 代码（`8550e7f` 起）已并入但依赖 samba 的部分未验证，且新增 migration `0006`。M4/M5 部署应使用验收提交 `9d846ed` 构建；部署 M6 前先完成 samba 补测并更新本清单。
 - [ ] 记录当前版本：`systemctl show nasd.service -p ActiveState -p ExecStart`，确认仍为 `a0573b4`。
 - [ ] 确认工作区干净且 `origin/main` 等于批准部署的提交：`git status --porcelain`、`git log --oneline -1`。
 - [ ] 重新构建并记录摘要（不要在部署时使用来历不明的二进制）：

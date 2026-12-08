@@ -139,3 +139,31 @@ M6 尚未实现：本文先固定身份模型、特权接口与安全边界，�
 - 步骤 1、2、4、5 不需要 root，可先实现与单测；步骤 3、6、7 需要 samba 与 root。
 - 任何一步都不允许把 SMB 密码写入命令行、审计、日志或 Git。
 - `smb.conf` 修改前必须备份；配置校验失败必须回滚，不接受“先写入再修复”。
+
+## 9. 实现状态与待补测清单（2026-12-08）
+
+无 root 部分已完成并提交：`8550e7f` 校验模型、`c015835` 协议、`d326460` privd 代码、`e03ad5e` API/审计、`a5fb5e7` 界面。
+
+- `nas-users` / `nas-shares`：用户名、组名、密码、共享名、共享路径、掩码校验与配置渲染，9 项单测。
+- 协议：`LinuxUsers`、`CreateLinuxUser`、`SetLinuxUserLocked`、`DeleteLinuxUser`、`SetSambaPassword`、`WriteShares`、`SambaStatus`，3 项序列化测试。
+- privd：固定 `/usr/bin/{useradd,usermod,userdel,smbpasswd,pdbedit,testparm,smbcontrol,systemctl}`、10 秒超时、4096 字节输出上限、密码只走 stdin、`share.write`/`linux_user.*`/`samba.password` 审计；配置先 `testparm` 再原子替换，reload 失败恢复备份。**代码未部署**。
+- API：共享 CRUD、Linux 用户创建/锁定/删除、SMB 密码；管理员校验、数据库回滚、失败审计；33 项 nas-api 测试通过（无 privd 时返回 503）。
+- 界面：共享列表/新建/删除确认、Linux 用户列表/创建/锁定/删除、SMB 密码两段式确认；wasm 检查与 Trunk release 构建通过。
+
+与设计的差异：
+
+- Linux 锁定使用单个 `SetLinuxUserLocked { locked }`，不是两个 RPC。
+- `GET /api/v1/shares` 在 Samba 未安装时仍返回 200 与 `samba.installed=false`，便于展示已保存配置；写操作才返回 503。
+- 新增 migration `0006_shares.sql`（`shares` 表）。M6 部署必须执行迁移；M4/M5 部署不包含它。
+- privd unit 的 `ReadWritePaths` 需要追加 `/etc`（useradd 写 passwd/shadow/group）与 `/etc/samba`；unit 尚未修改，部署时一并处理。
+
+### 待 samba 安装后补测（均未验证）
+
+1. `testparm -s` 成功路径与失败回滚：候选配置损坏时必须保留旧 `rust-nas.conf`。
+2. `smbcontrol all reload-config` 在 smbd 运行/停止两种状态下的行为。
+3. `smbpasswd -s -a` 真实设置密码，`pdbedit -L` 能列出账号。
+4. `useradd -M -U -s /usr/sbin/nologin`、`usermod -L/-U`、`userdel` 以 root 执行的完整路径。
+5. `smbclient` 以授权用户读写共享成功，未授权用户被拒绝；只读共享写入被拒绝。
+6. `systemctl show smb.service` 在未安装、active、inactive 三种状态下的 API 输出。
+7. privd unit 新 `ReadWritePaths` 与 `ProtectHome=yes` 下的实际行为。
+8. 浏览器端创建共享/删除/锁定/设置密码各人工点击一次。
