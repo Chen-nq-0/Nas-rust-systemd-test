@@ -9,10 +9,12 @@ Group=nasd
 StateDirectory=rust-nas
 StateDirectoryMode=0700
 WorkingDirectory=/var/lib/rust-nas
-Environment=NASD_LISTEN=127.0.0.1:8080
+# 默认监听所有接口，便于局域网访问；/etc/rust-nas/nasd.env 最后加载，可覆盖本值。
+Environment=NASD_LISTEN=0.0.0.0:8080
 Environment=NASD_DB_PATH=/var/lib/rust-nas/nasd.sqlite3
 Environment=NASD_WEB_DIST=/usr/share/rust-nas/web
 Environment=NASD_PRIVD_SOCKET=/run/rust-nas/nas-privd.sock
+# 环境文件最后加载：同名变量会覆盖上面的默认值，排查监听地址以实际进程环境为准。
 EnvironmentFile=-/etc/rust-nas/nasd.env
 ExecStart=/usr/lib/rust-nas/nasd
 Restart=on-failure
