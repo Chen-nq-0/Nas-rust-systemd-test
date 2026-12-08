@@ -184,7 +184,7 @@ pub struct V3Palette {
     pub hair: u32,
     /// 强边框 / 高光线。
     pub hair_2: u32,
-    /// 网格线颜色（已含透明度）。
+    /// 网格线颜色（不透明；由绘制时统一降 alpha）。
     pub grid: u32,
     /// 主文字。
     pub t1: u32,
@@ -221,17 +221,17 @@ pub const V3_DARK: V3Palette = V3Palette {
     t1: 0xe8edf5,
     t2: 0x8b96a8,
     t3: 0x5a6478,
-    scrim: 0xc7020408,
+    scrim: 0x020408c7,
     accent: NEON_CYAN,
     green: NEON_GREEN,
     amber: NEON_AMBER,
     red: NEON_RED,
     violet: NEON_VIOLET,
-    green_dim: 0x2434d399,
-    cyan_dim: 0x2422d3ee,
-    violet_dim: 0x24a78bfa,
-    amber_dim: 0x24fbbf24,
-    red_dim: 0x24f87171,
+    green_dim: 0x34d39924,
+    cyan_dim: 0x22d3ee24,
+    violet_dim: 0xa78bfa24,
+    amber_dim: 0xfbbf2424,
+    red_dim: 0xf8717124,
 };
 
 /// v3 浅色（备选）。面板按决策用实色 `#FFFFFF`。
@@ -246,17 +246,17 @@ pub const V3_LIGHT: V3Palette = V3Palette {
     t1: 0x0f172a,
     t2: 0x52627a,
     t3: 0x8494ac,
-    scrim: 0xc60f172a,
+    scrim: 0x0f172ac6,
     accent: 0x0891b2,
     green: 0x059669,
     amber: 0xd97706,
     red: 0xdc2626,
     violet: 0x7c3aed,
-    green_dim: 0x1c059669,
-    cyan_dim: 0x1c0891b2,
-    violet_dim: 0x1c7c3aed,
-    amber_dim: 0x1ed97706,
-    red_dim: 0x1cdc2626,
+    green_dim: 0x0596691c,
+    cyan_dim: 0x0891b21c,
+    violet_dim: 0x7c3aed1c,
+    amber_dim: 0xd977061e,
+    red_dim: 0xdc26261c,
 };
 
 /// 返回当前主题的 v3 调色板。

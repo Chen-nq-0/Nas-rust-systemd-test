@@ -97,7 +97,7 @@ pub(crate) fn panel_hover_shadow() -> Vec<BoxShadow> {
     ];
     if dark {
         shadows.push(
-            BoxShadow::new(px(0.), px(0.), rgba(0x0f22d3ee).into())
+            BoxShadow::new(px(0.), px(0.), rgba(0x22d3ee0f).into())
                 .blur_radius(px(32.))
                 .spread_radius(px(0.)),
         );
@@ -108,7 +108,7 @@ pub(crate) fn panel_hover_shadow() -> Vec<BoxShadow> {
 /// 按钮外发光（青）。
 pub(crate) fn button_glow() -> Vec<BoxShadow> {
     vec![
-        BoxShadow::new(px(0.), px(0.), rgba(0x5922d3ee).into())
+        BoxShadow::new(px(0.), px(0.), rgba(0x22d3ee59).into())
             .blur_radius(px(16.))
             .spread_radius(px(0.)),
     ]
@@ -138,67 +138,55 @@ pub(crate) fn title_glow() -> Vec<BoxShadow> {
 /// 光晕用「大模糊半径 + 低透明度彩色 `BoxShadow`」的无内容圆角矩形模拟，
 /// 替代 v3 稿里的 `radial-gradient`（GPUI 无径向渐变）。
 pub(crate) fn backdrop() -> Div {
-    let p = theme::v3();
     let dark = theme::dark();
-    // 光晕透明度：深色下明显，浅色下几乎不可见（避免脏）。
+    // 光晕颜色：极低 alpha（0.10 / 0.08 / 0.06），越低越柔和。
+    // 注意 GPUI 的 rgba() 是 0xRRGGBBAA（alpha 在末尾），不是 CSS 的 0xAARRGGBB。
     let (cyan, violet, blue) = if dark {
-        (0x2122d3eeu32, 0x1ca78bfau32, 0x183b82f6u32)
+        (0x22d3ee1a_u32, 0xa78bfa14_u32, 0x3b82f610_u32)
     } else {
-        (0x1022d3eeu32, 0x0ca78bfau32, 0x083b82f6u32)
+        (0x0891b214_u32, 0x7c3aed10_u32, 0x2563eb0c_u32)
+    };
+    // 光晕本体完全透明（alpha=0），只靠 BoxShadow 扩散；元素尺寸给足，
+    // blur 远大于元素，spread 取负值让阴影从轮廓往里收缩，避免边缘外扩成硬块。
+    let halo = |left: Option<f32>,
+                top: Option<f32>,
+                right: Option<f32>,
+                bottom: Option<f32>,
+                color: u32| {
+        let mut el = div()
+            .absolute()
+            .w(px(600.))
+            .h(px(600.))
+            .rounded_full()
+            .bg(rgba(0x00000000))
+            .shadow(vec![
+                BoxShadow::new(px(0.), px(0.), rgba(color).into())
+                    .blur_radius(px(200.))
+                    .spread_radius(px(-80.)),
+            ]);
+        if let Some(v) = left {
+            el = el.left(px(v));
+        }
+        if let Some(v) = top {
+            el = el.top(px(v));
+        }
+        if let Some(v) = right {
+            el = el.right(px(v));
+        }
+        if let Some(v) = bottom {
+            el = el.bottom(px(v));
+        }
+        el
     };
     div()
         .absolute()
         .inset_0()
         .overflow_hidden()
-        .child(grid_lines(p.grid))
-        .child(
-            // 左上青色光晕
-            div()
-                .absolute()
-                .left(px(-120.))
-                .top(px(-160.))
-                .w(px(520.))
-                .h(px(420.))
-                .rounded(px(210.))
-                .bg(rgba(0x0022d3ee))
-                .shadow(vec![
-                    BoxShadow::new(px(0.), px(0.), rgba(cyan).into())
-                        .blur_radius(px(180.))
-                        .spread_radius(px(40.)),
-                ]),
-        )
-        .child(
-            // 右下紫色光晕
-            div()
-                .absolute()
-                .right(px(-140.))
-                .bottom(px(-180.))
-                .w(px(480.))
-                .h(px(400.))
-                .rounded(px(200.))
-                .bg(rgba(0x00a78bfa))
-                .shadow(vec![
-                    BoxShadow::new(px(0.), px(0.), rgba(violet).into())
-                        .blur_radius(px(180.))
-                        .spread_radius(px(30.)),
-                ]),
-        )
-        .child(
-            // 中上蓝色光晕
-            div()
-                .absolute()
-                .left(px(180.))
-                .top(px(40.))
-                .w(px(360.))
-                .h(px(300.))
-                .rounded(px(150.))
-                .bg(rgba(0x003b82f6))
-                .shadow(vec![
-                    BoxShadow::new(px(0.), px(0.), rgba(blue).into())
-                        .blur_radius(px(160.))
-                        .spread_radius(px(20.)),
-                ]),
-        )
+        // 网格在最底层；光晕叠在其上但透明度极低，不遮挡网格。
+        .child(grid_lines(if dark { 0xffffff08 } else { 0x0f172a08 }))
+        .child(halo(Some(-200.), Some(-220.), None, None, cyan))
+        .child(halo(None, None, Some(-220.), Some(-240.), violet))
+        .child(halo(Some(300.), Some(-120.), None, None, blue))
 }
 
 /// 44px 网格线。
@@ -262,10 +250,11 @@ fn grid_lines(color: u32) -> impl IntoElement {
 /// 单条三段渐变。这里按决策改成**两段**：左半 `transparent → highlight`，
 /// 右半 `highlight → transparent`，拼出中间亮两端淡的效果。
 pub(crate) fn top_highlight() -> Div {
+    // 高光线中间段的颜色：不透明，两端由渐变淡出到透明。
     let highlight = if theme::dark() {
-        rgba(0x2f3646)
+        rgb(0x2f3646)
     } else {
-        rgba(0xcbd3df)
+        rgb(0xcbd3df)
     };
     div()
         .absolute()
@@ -276,13 +265,13 @@ pub(crate) fn top_highlight() -> Div {
         .flex()
         .child(div().flex_1().h(px(1.)).bg(linear_gradient(
             90.,
-            linear_color_stop(rgba(0x00ffffff), 0.0),
+            linear_color_stop(rgba(0xffffff00), 0.0),
             linear_color_stop(highlight, 1.0),
         )))
         .child(div().flex_1().h(px(1.)).bg(linear_gradient(
             90.,
             linear_color_stop(highlight, 0.0),
-            linear_color_stop(rgba(0x00ffffff), 1.0),
+            linear_color_stop(rgba(0xffffff00), 1.0),
         )))
 }
 

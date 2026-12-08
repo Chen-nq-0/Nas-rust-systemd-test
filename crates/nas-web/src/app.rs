@@ -2236,7 +2236,7 @@ impl Prototype {
                     // 悬停加深：GPUI 无元素 transform，改用更强的外发光表达。
                     .hover(|mut style| {
                         style.box_shadow = Some(vec![
-                            gpui::BoxShadow::new(px(0.), px(0.), rgba(0x8a22d3ee).into())
+                            gpui::BoxShadow::new(px(0.), px(0.), rgba(0x22d3ee8a).into())
                                 .blur_radius(px(22.))
                                 .spread_radius(px(0.)),
                         ]);

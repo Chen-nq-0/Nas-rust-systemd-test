@@ -790,7 +790,7 @@ impl Render for TextField {
                 style.border_color = Some(rgb(crate::theme::v3().accent).into());
                 style.background = Some(rgb(crate::theme::v3().sunken).into());
                 style.box_shadow = Some(vec![
-                    gpui::BoxShadow::new(px(0.), px(0.), rgba(0x4d22d3ee).into())
+                    gpui::BoxShadow::new(px(0.), px(0.), rgba(0x22d3ee4d).into())
                         .blur_radius(px(10.)),
                 ]);
                 style
