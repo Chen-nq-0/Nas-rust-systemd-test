@@ -110,7 +110,7 @@ Arch Linux x86_64 NAS 已使用项目配置验收 Rust 和 Cargo 1.100.0、rustf
 -   [x] SSE 断线后能够恢复。重启临时服务后，Chrome 原页面重新订阅并收到新快照。
 -   [x] 空闲监控开销可接受。关闭指标连接后 10 秒内临时进程的 CPU 时间没有增加。
 
-2026-12-08 完成 M3，工作区检查、release 构建、NAS 核对与无头 Chrome 回归均通过。正式服务部署待授权。 [技术说明](TECH_STACK.md#10-仪表盘与系统监控m3) [最终验收](../acceptance/m3-final-20261208/ACCEPTANCE.md)
+2026-12-08 完成 M3，工作区检查、release 构建、NAS 核对与无头 Chrome 回归均通过。同日经授权部署到正式服务（提交 `a0573b4`，`nasd` sha256 `a6888d5b…`），局域网首页与新 wasm 可用，匿名指标接口与指标流均为 401；备份在 `/var/backups/rust-nas/20261208-094233-a0573b4`。升级前旧版 `nasd` 停止阶段触发 15 秒超时，新版带活跃指标 SSE 时 24 毫秒内完成停止。 [技术说明](TECH_STACK.md#10-仪表盘与系统监控m3) [最终验收](../acceptance/m3-final-20261208/ACCEPTANCE.md)
 
 ## M4：文件中心
 
