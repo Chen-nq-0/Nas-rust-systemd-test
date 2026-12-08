@@ -9,7 +9,8 @@ use tokio::{
     net::TcpListener,
     signal::unix::{Signal, SignalKind, signal},
 };
-use tower_http::services::ServeDir;
+use tower::ServiceBuilder;
+use tower_http::{compression::CompressionLayer, services::ServeDir};
 use tracing_subscriber::{EnvFilter, filter::LevelFilter};
 
 #[tokio::main(flavor = "current_thread")]
@@ -93,7 +94,19 @@ async fn run() -> Result<(), Box<dyn Error>> {
         files_root,
     );
     let router = match config.web_dist {
-        Some(dist) => router.fallback_service(ServeDir::new(dist)),
+        Some(dist) => {
+            // 静态资源（18 MB WASM）在移动网络下必须压缩传输；只压缩静态 fallback，
+            // 不影响 API 与 SSE。
+            let static_files = ServiceBuilder::new()
+                .layer(
+                    CompressionLayer::new()
+                        .gzip(true)
+                        .br(true)
+                        .quality(tower_http::compression::CompressionLevel::Fastest),
+                )
+                .service(ServeDir::new(dist));
+            router.fallback_service(static_files)
+        }
         None => router,
     };
     tracing::info!(listen = %listener.local_addr()?, version = env!("CARGO_PKG_VERSION"), "nasd 已就绪");

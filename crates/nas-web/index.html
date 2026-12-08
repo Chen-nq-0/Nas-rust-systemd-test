@@ -63,9 +63,45 @@
         border-radius: 3px;
       }
     </style>
+    <script>
+      (function () {
+        function show(message) {
+          var element = document.getElementById('startup-status');
+          if (element) {
+            element.textContent = message;
+            element.setAttribute('role', 'alert');
+          }
+        }
+        window.__nasShowStartupError = show;
+        window.addEventListener('DOMContentLoaded', function () {
+          try {
+            if (typeof WebAssembly === 'undefined') {
+              show('当前浏览器不支持 WebAssembly，无法加载管理界面。请升级浏览器。');
+              return;
+            }
+            var canvas = document.createElement('canvas');
+            var gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+            if (!gl) {
+              show('当前浏览器不支持 WebGL2/WebGL，无法显示管理界面。请使用桌面版 Chrome/Edge，或开启浏览器硬件加速后重试。');
+            }
+          } catch (error) {
+            show('浏览器能力检测失败：' + error);
+          }
+        });
+        var timeout = 25000;
+        if (typeof window.__nasBootTimeoutMs === 'number' && window.__nasBootTimeoutMs >= 2000) {
+          timeout = window.__nasBootTimeoutMs;
+        }
+        window.setTimeout(function () {
+          if (document.getElementById('startup-status')) {
+            show('加载超时：渲染引擎未能启动。请刷新页面；若仍失败，请改用桌面版 Chrome/Edge 或支持 WebGL2 的手机浏览器。');
+          }
+        }, timeout);
+      })();
+    </script>
   </head>
   <body>
-    <p id="startup-status" role="status">正在初始化 Rust NAS…</p>
+    <p id="startup-status" role="status">正在加载 Rust NAS 渲染引擎…</p>
     <noscript><p>请启用浏览器脚本以加载 Rust NAS 的 WebAssembly。</p></noscript>
   </body>
 </html>
