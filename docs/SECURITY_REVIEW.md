@@ -15,6 +15,10 @@
 ## 2. 特权边界
 
 - `nasd` 以 `nasd` 用户运行，空 capability，`PrivateDevices=yes`；不直接执行 root 命令。
+- `nasd` 的 `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK`。其中 `AF_NETLINK`
+  **仅用于只读的地址/路由/链路/DNS 查询**（固定参数 `ip -j address|route show` 等），
+  供网络概览接口使用。`nasd` 无 `CAP_NET_ADMIN`，且网络写路径不在 `nasd` 内，
+  因此放开该族不构成网络写能力。`nas-privd` 同样含 `AF_NETLINK`，两者口径一致。
 - `nas-privd` 以 root 运行，只接受强类型 RPC，没有 `RunShell` 或任意命令字符串入口。
 - 外部命令固定可执行文件路径与参数数组，设置超时、输出上限、退出码检查；不拼接 shell。
 - 现有特权操作：systemd 服务状态（白名单/普通 unit 只读）、SMART、受控挂载/卸载、Samba 账号与共享、

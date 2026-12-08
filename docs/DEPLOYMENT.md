@@ -90,6 +90,11 @@ journalctl -u nas-privd -u nasd -n 50 --no-pager
 - [ ] `GET /api/v1/shares` 返回 `samba.installed=true`；创建测试共享后 `testparm` 通过、`smbclient` 授权读写成功。
 - [ ] 局域网浏览器：登录、存储页渲染、SMART 查询、文件页浏览与上传/下载各一次。
 - [ ] 网络页：网卡/地址/路由/DNS/连接计数、networkd 列表、防火墙摘要、三个网络服务状态渲染正常。
+- [ ] `systemctl show nasd -p RestrictAddressFamilies` 必须包含 `AF_NETLINK`
+      （期望 `AF_INET AF_INET6 AF_NETLINK AF_UNIX`）。**缺这一项网络页一定 503**：
+      `ip -j address show` 走 netlink，被沙箱拒绝后 `/api/v1/network/overview` 直接返回 503，
+      日志出现 `无法读取网络信息` / `ip 命令返回失败`。
+- [ ] 匿名 `GET /api/v1/network/overview` 返回 **401**（不是 503）；登录后返回 200 且含真实网卡。
 - [ ] 正式环境网络写路径必须关闭：`POST /api/v1/network/networkd/preview` 与
       `/apply` 返回 **404**（`NASD_NETWORK_WRITE` 未开启）；写路径只在 `ip netns` 验收。
 - [ ] 若确需演练，显式设 `NASD_NETWORK_WRITE=1` 并在维护窗口内完成；结束后恢复 0 并复核 404。

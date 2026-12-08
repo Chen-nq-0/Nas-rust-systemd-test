@@ -314,6 +314,38 @@ Rust NAS
 **现状（2026-12-08 16:15 实测）：** 正式服务仍运行包含网络写路由的较新构建（匿名 401），
 与“永久只读”目标存在差距，需部署方确认目标版本并部署带只读开关的构建；在完成前文档如实标注。
 
+## D026：nasd 读取 netlink 需要 AF_NETLINK
+
+**决定：**
+
+- `nasd` 的网络概览（`/api/v1/network/overview`）通过 `nas_network::run_json` 调用
+  `/usr/bin/ip -j address show`（以及路由/DNS 等只读查询），这些查询走 netlink socket，
+  因此 `nasd.service` 的 `RestrictAddressFamilies` **必须**包含 `AF_NETLINK`。
+- 该值统一为 `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK`，与
+  `nas-privd.service`（`AF_UNIX AF_NETLINK`）在「允许 netlink」这一点上保持一致。
+- **只放行这一个地址族**，不因此放宽任何其他沙箱限制：`PrivateDevices`、`ProtectHome`、
+  `ProtectSystem`、`ProtectKernel*`、`NoNewPrivileges`、空 `CapabilityBoundingSet` 全部保持原样。
+- 仓库模板 `deploy/systemd/nasd.service` 与现网 `/etc/systemd/system/nasd.service` 必须同步，
+  避免下次部署把缺陷带回来。
+
+**背景（2026-12-08 实测）：** 现网 unit 原为 `AF_UNIX AF_INET AF_INET6`，缺少 `AF_NETLINK`。
+后果是 `ip` 命令在沙箱内报 `Cannot open netlink socket: Address family not supported by protocol`，
+`nasd` 记录 `无法读取网络信息`，`/api/v1/network/overview` 返回 **503**，前端网络页无数据。
+复现方式（不重启服务）：
+
+```bash
+sudo systemd-run --uid=nasd \
+  --property=RestrictAddressFamilies="AF_UNIX AF_INET AF_INET6" \
+  --wait --pipe /usr/bin/ip -j address show
+# -> Cannot open netlink socket: Address family not supported by protocol
+```
+
+补上 `AF_NETLINK` 后同一条命令返回完整 JSON。
+
+**安全影响：** netlink 只用于**只读**的地址、路由、链路与 DNS 查询，不产生任何写操作；
+`nasd` 仍是空 capability、非 root，`CAP_NET_ADMIN` 不在其 capability 集合中，
+因此即使可以打开 netlink socket 也无法修改网络。网络写路径继续由 `nas-privd` 承载。
+
 ## 修改决策的流程
 
 如果确实需要修改上述决定：
