@@ -39,7 +39,7 @@ pub(crate) enum Tone {
 
 impl Tone {
     /// 前景色（文字与边框用）。
-    fn fg(self) -> u32 {
+    pub(crate) fn fg(self) -> u32 {
         let p = theme::v3();
         match self {
             Self::Green => p.green,
@@ -52,7 +52,7 @@ impl Tone {
     }
 
     /// 低透明度底色（`0xAARRGGBB`）。
-    fn dim(self) -> u32 {
+    pub(crate) fn dim(self) -> u32 {
         let p = theme::v3();
         match self {
             Self::Green => p.green_dim,
@@ -60,7 +60,9 @@ impl Tone {
             Self::Violet => p.violet_dim,
             Self::Amber => p.amber_dim,
             Self::Red => p.red_dim,
-            Self::Muted => p.sunken,
+            // Muted 胶囊底：用 track(#263041) 而不是 sunken(#0B0E15)。
+            // sunken 与面板 #0F121B 只差 4 个色阶，胶囊会「看不见」。
+            Self::Muted => p.track,
         }
     }
 }
@@ -607,6 +609,27 @@ pub(crate) fn dialog_scrim(id: &'static str, width: f32, panel: Div) -> gpui::An
             .child(modal),
     );
     div().absolute().inset_0().child(scrim).into_any_element()
+}
+
+/// 状态标签：track 底 + 语义色文字与边框。
+///
+/// 与 `pill` 的区别：`pill` 用低透明度语义色底，在深色面板上可能过淡；
+/// 本函数用 `track`(#263041) 作底，保证任何语义色都清晰可辨。
+pub(crate) fn tone_label(label: impl Into<String>, tone: Tone) -> Div {
+    let fg = tone.fg();
+    div()
+        .flex()
+        .items_center()
+        .px(px(8.))
+        .py(px(3.))
+        .rounded(px(theme::V3_RADIUS_SM))
+        .bg(rgb(theme::v3().track))
+        .border_1()
+        .border_color(rgba(fg).opacity(0.5))
+        .text_size(px(theme::V3_FS_11))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(fg))
+        .child(label.into())
 }
 
 /// 表格行悬停底色：白色 4%（深色下 sunken 太暗，看不出悬停）。

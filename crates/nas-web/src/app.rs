@@ -7313,7 +7313,7 @@ impl Prototype {
                                 .child("防火墙"),
                         )
                         .child(div().flex_1())
-                        .child(neon::pill(label, tone)),
+                        .child(neon::tone_label(label, tone)),
                 )
                 .child(
                     div()
