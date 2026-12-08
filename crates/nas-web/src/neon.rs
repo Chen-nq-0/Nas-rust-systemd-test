@@ -114,6 +114,23 @@ pub(crate) fn button_glow() -> Vec<BoxShadow> {
     ]
 }
 
+/// 标题光晕（近似）。
+///
+/// GPUI 没有 `text-shadow`：`TextStyle` 无 shadow 字段，`paint_glyph` 只接单色，
+/// 而 `box_shadow` 按**元素矩形轮廓**模糊、不跟随字形。因此这里给标题元素垫一层
+/// 低透明度青色 `BoxShadow`，得到「标题区域泛青光」的氛围，而不是逐字发光。
+///
+/// 这是当前平台能做到的最接近 v3 稿「标题青色 drop-shadow」的效果；
+/// 若后续需要逐字发光，只能改用 canvas 手绘字形轮廓，成本高且与无障碍文本层脱节。
+pub(crate) fn title_glow() -> Vec<BoxShadow> {
+    let alpha = if theme::dark() { 0.30 } else { 0.16 };
+    vec![
+        BoxShadow::new(px(0.), px(0.), rgba(0x22d3ee).opacity(alpha).into())
+            .blur_radius(px(14.))
+            .spread_radius(px(0.)),
+    ]
+}
+
 /// 背景层：44px 网格 + 三处柔和光晕。
 ///
 /// 光晕用「大模糊半径 + 低透明度彩色 `BoxShadow`」的无内容圆角矩形模拟，

@@ -182,6 +182,7 @@ pub(super) fn layout(
                         .text_size(px(theme::V3_FS_26))
                         .font_weight(FontWeight::BOLD)
                         .text_color(rgb(theme::v3().t1))
+                        .shadow(neon::title_glow())
                         .child(title),
                 )
                 .child(neon::status_pill(

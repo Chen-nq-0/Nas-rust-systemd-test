@@ -2135,10 +2135,12 @@ impl Prototype {
                     ),
             )
             .child(
+                // 标题：纯色 + 青色光晕近似（GPUI 无 text-shadow，用矩形 box-shadow 近似）。
                 div()
                     .text_size(px(theme::V3_FS_26))
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(rgb(p.t1))
+                    .shadow(neon::title_glow())
                     .child(title),
             )
             .child(
