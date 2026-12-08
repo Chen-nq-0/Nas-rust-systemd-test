@@ -248,6 +248,25 @@
 | 标题 `drop-shadow` 发光 | **做不到逐字发光**。全树无 `text_shadow`；`TextStyle` 无 shadow 字段；`box_shadow` 只按元素矩形轮廓模糊，不跟随字形 | 方案 B：标题纯色 + **8px 圆角矩形**青色 `box-shadow`（alpha 0.18 / blur 20px / spread -2px），做「标题区域泛青光」的氛围 |
 | 元素 `transform`（悬停位移/按下缩放） | 该 revision 无元素 transform | 用阴影增强 + 外发光表达悬停；按下用 `opacity` |
 
+## A.2b 颜色字面量的字节序（易错，务必遵守）
+
+**GPUI 的 `rgba(hex)` 是 `0xRRGGBBAA`——alpha 在末尾，不是 CSS 的 `0xAARRGGBB`。**
+
+```rust
+rgba(0x22d3ee1a)  // 青 #22D3EE，alpha = 0x1a / 255 ≈ 0.10  ✅
+rgba(0x1a22d3ee)  // 会被解析成 r=0x1a g=0x22 b=0xd3 a=0xee
+                  //   -> 一个 alpha 0.93 的**不透明**深青色块  ❌
+```
+
+同理 `rgba(0x00ffffff)` 不是「透明的白」，而是 `r=0 g=255 b=255 a=255`
+—— 一个**不透明的青色**。要「透明的白」应写 `rgba(0xffffff00)`。
+
+不透明色直接用 `rgb(0xRRGGBB)`，避免歧义。
+
+这条曾经造成过实际缺陷：光晕元素的 `bg(rgba(0x0022d3ee))` 变成 alpha 0.93
+的不透明色块，页面上出现「左侧纯蓝、右侧纯绿的色纸」；同时高光线两端也变成
+不透明青色。排查时不要往「box_shadow 模糊不够」方向猜，先确认字节序。
+
 ## A.3 已实现的绘制基元（`neon.rs`）
 
 - `backdrop()` —— 44px 网格（canvas 逐行绘制，按行透明度递减形成顶部渐隐）+ 三处柔和光晕。
