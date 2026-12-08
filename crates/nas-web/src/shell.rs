@@ -1,6 +1,6 @@
 //! 单 Canvas 的应用壳、导航排版与连接状态。
 
-use gpui::{Font, FontFallbacks, Window, div, prelude::*, px, rgb};
+use gpui::{Div, Font, FontFallbacks, FontWeight, Window, div, prelude::*, px, rgb};
 
 use crate::{platform::ServerStatus, theme};
 
@@ -31,6 +31,9 @@ pub(super) fn warning() -> u32 {
 pub(super) fn accent() -> u32 {
     theme::palette().accent
 }
+pub(super) fn accent_text() -> u32 {
+    theme::palette().accent_text
+}
 pub(super) fn subtle() -> u32 {
     theme::palette().subtle
 }
@@ -48,6 +51,56 @@ pub(super) fn warning_soft() -> u32 {
 }
 pub(super) fn danger_soft() -> u32 {
     theme::palette().danger_soft
+}
+
+/// 统一卡片：panel 背景、1px 边框、8 圆角、16 内边距。
+pub(super) fn card() -> Div {
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .p(px(16.))
+        .border_1()
+        .border_color(rgb(border()))
+        .rounded_md()
+        .bg(rgb(panel()))
+}
+
+/// 区块标题：统一 16 号与顶部留白。
+pub(super) fn section_title(label: impl Into<String>) -> Div {
+    div()
+        .mt(px(12.))
+        .text_size(px(16.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(text()))
+        .child(label.into())
+}
+
+/// 辅助说明文字。
+pub(super) fn hint(label: impl Into<String>) -> Div {
+    div().text_sm().text_color(rgb(muted())).child(label.into())
+}
+
+/// 空状态：说明为什么为空，并给出下一步。
+pub(super) fn empty_state(title: impl Into<String>, hint_text: impl Into<String>) -> Div {
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .p(px(16.))
+        .border_1()
+        .border_color(rgb(border()))
+        .rounded_md()
+        .bg(rgb(subtle()))
+        .child(
+            div()
+                .text_size(px(14.))
+                .text_color(rgb(text()))
+                .child(title.into()),
+        )
+        .child(hint(hint_text.into()))
 }
 
 pub(super) fn compact(window: &Window) -> bool {
@@ -91,20 +144,23 @@ pub(super) fn layout(
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .justify_between()
-                .gap_2()
+                .gap_3()
                 .pb(px(16.))
                 .border_b_1()
                 .border_color(rgb(border()))
                 .child(div().text_size(px(28.)).child(title))
                 .child(
                     div()
+                        .px(px(10.))
+                        .py(px(4.))
+                        .rounded_md()
+                        .bg(rgb(subtle()))
                         .text_sm()
                         .text_color(rgb(status_color))
                         .child(status.label()),
                 ),
         )
-        .child(div().w_full().max_w(px(720.)).child(page));
+        .child(div().w_full().max_w(px(960.)).child(page));
     div()
         .id("prototype")
         .size_full()
