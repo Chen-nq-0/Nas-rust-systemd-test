@@ -778,11 +778,19 @@ impl Render for TextField {
             .line_height(px(20.))
             .text_color(rgb(crate::shell::text()))
             .focus(|mut style| {
+                // 聚焦：2px 系统蓝描边 + 浅蓝外发光，底色转白。
+                let width = Some(gpui::AbsoluteLength::Pixels(px(2.)));
+                style.border_widths = gpui::EdgesRefinement {
+                    top: width,
+                    right: width,
+                    bottom: width,
+                    left: width,
+                };
                 style.border_color = Some(rgb(crate::shell::accent()).into());
                 style.background = Some(rgb(crate::shell::panel()).into());
                 style.box_shadow = Some(vec![
-                    gpui::BoxShadow::new(px(0.), px(0.), gpui::hsla(0.61, 1.0, 0.5, 0.28))
-                        .blur_radius(px(6.)),
+                    gpui::BoxShadow::new(px(0.), px(0.), gpui::hsla(0.61, 1.0, 0.5, 0.32))
+                        .blur_radius(px(8.)),
                 ]);
                 style
             })
