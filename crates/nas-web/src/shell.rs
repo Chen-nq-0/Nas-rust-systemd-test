@@ -178,7 +178,11 @@ pub(super) fn layout(
                 .border_b_1()
                 .border_color(rgb(border()))
                 .child(
+                    // 标题光晕（方案 B）：8px 圆角矩形 + 低 alpha 青色 box-shadow。
                     div()
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded(px(theme::V3_RADIUS_MD))
                         .text_size(px(theme::V3_FS_26))
                         .font_weight(FontWeight::BOLD)
                         .text_color(rgb(theme::v3().t1))

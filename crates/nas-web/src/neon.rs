@@ -123,11 +123,13 @@ pub(crate) fn button_glow() -> Vec<BoxShadow> {
 /// 这是当前平台能做到的最接近 v3 稿「标题青色 drop-shadow」的效果；
 /// 若后续需要逐字发光，只能改用 canvas 手绘字形轮廓，成本高且与无障碍文本层脱节。
 pub(crate) fn title_glow() -> Vec<BoxShadow> {
-    let alpha = if theme::dark() { 0.30 } else { 0.16 };
+    // 目标：「这片区域有光」，不是「有个发光方框」。
+    // 因此 alpha 压到 0.18、blur 放到 20px，并配合标题元素的 8px 圆角。
+    let alpha = if theme::dark() { 0.18 } else { 0.10 };
     vec![
         BoxShadow::new(px(0.), px(0.), rgba(0x22d3ee).opacity(alpha).into())
-            .blur_radius(px(14.))
-            .spread_radius(px(0.)),
+            .blur_radius(px(20.))
+            .spread_radius(px(-2.)),
     ]
 }
 

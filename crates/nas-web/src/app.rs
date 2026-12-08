@@ -2135,8 +2135,14 @@ impl Prototype {
                     ),
             )
             .child(
-                // 标题：纯色 + 青色光晕近似（GPUI 无 text-shadow，用矩形 box-shadow 近似）。
+                // 标题：纯色 + 青色光晕（方案 B）。
+                // GPUI 无 text-shadow，改用贴合包围盒的圆角矩形 box-shadow；
+                // 8px 圆角 + 低 alpha + 大 blur，目标是「区域有光」而非「发光方框」。
                 div()
+                    .self_start()
+                    .px(px(6.))
+                    .py(px(2.))
+                    .rounded(px(theme::V3_RADIUS_MD))
                     .text_size(px(theme::V3_FS_26))
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(rgb(p.t1))
