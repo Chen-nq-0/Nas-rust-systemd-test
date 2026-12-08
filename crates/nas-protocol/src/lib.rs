@@ -20,6 +20,8 @@ pub const JOB_KIND_DATABASE_OPTIMIZE: &str = "database.optimize";
 pub const SYSTEM_SERVICES_PATH: &str = "/api/v1/system/services";
 pub const STORAGE_DISKS_PATH: &str = "/api/v1/storage/disks";
 pub const STORAGE_MOUNTS_PATH: &str = "/api/v1/storage/mounts";
+pub const LINUX_USERS_PATH: &str = "/api/v1/linux-users";
+pub const SHARES_PATH: &str = "/api/v1/shares";
 pub const FILES_PATH: &str = "/api/v1/files";
 pub const FILE_UPLOADS_PATH: &str = "/api/v1/files/uploads";
 pub const FILE_TRASH_PATH: &str = "/api/v1/files/trash";
@@ -446,6 +448,60 @@ pub struct ShareSpec {
     pub valid_groups: Vec<String>,
     pub create_mask: String,
     pub browseable: bool,
+}
+
+/// Linux 用户与 Samba 账号的合并视图。
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct LinuxUserStatus {
+    pub name: String,
+    pub uid: u32,
+    pub gid: u32,
+    pub home: String,
+    pub shell: String,
+    /// 锁定状态；无法读取 shadow 时为 null。
+    pub locked: Option<bool>,
+    pub samba: bool,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SambaStatusInfo {
+    pub installed: bool,
+    pub active_state: String,
+    pub sub_state: String,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct LinuxUsersResponse {
+    pub users: Vec<LinuxUserStatus>,
+    pub samba: SambaStatusInfo,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SharesResponse {
+    pub shares: Vec<ShareSpec>,
+    pub samba: SambaStatusInfo,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct CreateLinuxUserRequest {
+    pub name: String,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SetLinuxUserLockedRequest {
+    pub locked: bool,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SetSambaPasswordRequest {
+    pub password: String,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
