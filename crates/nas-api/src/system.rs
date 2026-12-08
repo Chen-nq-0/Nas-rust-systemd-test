@@ -83,11 +83,8 @@ async fn read_service_status(socket: &Path, unit: &str) -> Result<ServiceStatusR
             tracing::warn!(unit, ?code, message, "特权助手返回错误");
             Err(ApiError::PrivdUnavailable)
         }
-        PrivdResponse::Pong { .. }
-        | PrivdResponse::Smart { .. }
-        | PrivdResponse::Mounted { .. }
-        | PrivdResponse::Unmounted { .. } => {
-            tracing::warn!(unit, "特权助手返回了不匹配的响应");
+        other => {
+            tracing::warn!(unit, ?other, "特权助手返回了不匹配的响应");
             Err(ApiError::PrivdUnavailable)
         }
     }
@@ -139,6 +136,26 @@ impl ServiceMonitor {
         }
         *cached = Some((Instant::now(), services.clone()));
         services
+    }
+}
+
+/// 把特权助手的结构化错误映射为 HTTP 错误；存储与共享接口共用。
+pub(crate) fn map_privd_error(code: PrivdErrorCode, message: String) -> ApiError {
+    match code {
+        PrivdErrorCode::InvalidRequest | PrivdErrorCode::DeviceNotFound => {
+            ApiError::Validation(message)
+        }
+        PrivdErrorCode::UserNotFound | PrivdErrorCode::UnitNotFound => ApiError::NotFound,
+        PrivdErrorCode::UserExists => ApiError::ConflictMessage(message),
+        PrivdErrorCode::SambaUnavailable => ApiError::SambaUnavailable,
+        PrivdErrorCode::MountFailed
+        | PrivdErrorCode::NotMounted
+        | PrivdErrorCode::ConfigInvalid
+        | PrivdErrorCode::OperationFailed => ApiError::ConflictMessage(message),
+        PrivdErrorCode::Unauthorized => ApiError::Forbidden("特权助手拒绝了请求"),
+        PrivdErrorCode::SystemdUnavailable | PrivdErrorCode::SmartFailed => {
+            ApiError::PrivdUnavailable
+        }
     }
 }
 

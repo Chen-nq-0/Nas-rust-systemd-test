@@ -207,7 +207,7 @@ pub(crate) async fn mount(
                 Some(message.clone()),
             )
             .await;
-            Err(map_privd_error(code, message))
+            Err(system::map_privd_error(code, message))
         }
         other => {
             tracing::warn!(?other, "特权助手返回了不匹配的挂载响应");
@@ -317,7 +317,7 @@ pub(crate) async fn unmount(
                 Some(message.clone()),
             )
             .await;
-            Err(map_privd_error(code, message))
+            Err(system::map_privd_error(code, message))
         }
         other => {
             tracing::warn!(?other, "特权助手返回了不匹配的卸载响应");
@@ -340,18 +340,6 @@ fn validate_mount(request: &MountRequest) -> Result<(), ApiError> {
         return Err(ApiError::validation("二次确认与挂载点不一致"));
     }
     Ok(())
-}
-
-fn map_privd_error(code: PrivdErrorCode, message: String) -> ApiError {
-    match code {
-        PrivdErrorCode::InvalidRequest | PrivdErrorCode::DeviceNotFound => {
-            ApiError::Validation(message)
-        }
-        PrivdErrorCode::MountFailed | PrivdErrorCode::NotMounted => {
-            ApiError::ConflictMessage(message)
-        }
-        _ => ApiError::PrivdUnavailable,
-    }
 }
 
 #[allow(clippy::too_many_arguments)]

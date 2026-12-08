@@ -5,11 +5,13 @@ use axum::{
 };
 use nas_protocol::{ErrorCode, ErrorDetail, ErrorResponse};
 
+#[derive(Debug)]
 pub(crate) enum ApiError {
     NotFound,
     MethodNotAllowed,
     DatabaseUnavailable,
     PrivdUnavailable,
+    SambaUnavailable,
     FilesUnavailable,
     FilesIo,
     StorageUnavailable,
@@ -68,6 +70,11 @@ impl IntoResponse for ApiError {
                 StatusCode::SERVICE_UNAVAILABLE,
                 ErrorCode::ServiceUnavailable,
                 "特权助手不可用".to_owned(),
+            ),
+            Self::SambaUnavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                ErrorCode::ServiceUnavailable,
+                "Samba 未安装或服务不可用".to_owned(),
             ),
             Self::Unauthorized(message) => (
                 StatusCode::UNAUTHORIZED,

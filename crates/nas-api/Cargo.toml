@@ -17,7 +17,9 @@ serde.workspace = true
 serde_json.workspace = true
 nas-files.workspace = true
 nas-metrics.workspace = true
+nas-shares.workspace = true
 nas-storage.workspace = true
+nas-users.workspace = true
 nas-protocol = { workspace = true, features = ["openapi"] }
 sqlx.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time"] }

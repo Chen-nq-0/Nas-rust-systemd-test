@@ -7,6 +7,7 @@ mod error;
 mod files;
 mod jobs;
 mod metrics;
+mod shares;
 mod storage;
 mod system;
 mod users;
@@ -236,6 +237,24 @@ pub fn router_with_options(
             "/storage/mounts",
             post(storage::mount).delete(storage::unmount),
         )
+        .route("/shares", get(shares::list).post(shares::create))
+        .route(
+            "/shares/{name}",
+            patch(shares::update).delete(shares::delete),
+        )
+        .route(
+            "/linux-users",
+            get(shares::linux_users).post(shares::create_linux_user),
+        )
+        .route("/linux-users/{name}", delete(shares::delete_linux_user))
+        .route(
+            "/linux-users/{name}/lock",
+            post(shares::set_linux_user_locked),
+        )
+        .route(
+            "/linux-users/{name}/smb-password",
+            post(shares::set_samba_password),
+        )
         .route("/system/metrics", get(metrics::current))
         .route("/system/metrics/events", get(metrics::events))
         .route("/system/services/{unit}", get(system::service_status))
@@ -363,6 +382,15 @@ async fn health(State(state): State<ApiState>) -> Result<Json<HealthResponse>, A
         storage::smart,
         storage::mount,
         storage::unmount,
+        shares::list,
+        shares::create,
+        shares::update,
+        shares::delete,
+        shares::linux_users,
+        shares::create_linux_user,
+        shares::set_linux_user_locked,
+        shares::delete_linux_user,
+        shares::set_samba_password,
         metrics::events,
         system::service_status,
     ),
@@ -397,6 +425,14 @@ async fn health(State(state): State<ApiState>) -> Result<Json<HealthResponse>, A
             nas_protocol::SmartHealth,
             nas_protocol::MountRequest,
             nas_protocol::MountResponse,
+            nas_protocol::ShareSpec,
+            nas_protocol::SharesResponse,
+            nas_protocol::LinuxUserStatus,
+            nas_protocol::LinuxUsersResponse,
+            nas_protocol::SambaStatusInfo,
+            nas_protocol::CreateLinuxUserRequest,
+            nas_protocol::SetLinuxUserLockedRequest,
+            nas_protocol::SetSambaPasswordRequest,
             FileEntry,
             FilesResponse,
             FileKind,
@@ -1725,6 +1761,210 @@ mod tests {
         .header(header::COOKIE, &reader_cookie)
         .body(Body::empty())?;
         assert_eq!(send(&app, request).await.status(), StatusCode::FORBIDDEN);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn shares_require_admin_validate_and_roll_back_without_privd()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (app, database) = app().await?;
+        assert_eq!(
+            send(
+                &app,
+                Request::get(nas_protocol::SHARES_PATH).body(Body::empty())?
+            )
+            .await
+            .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            send(
+                &app,
+                Request::get(nas_protocol::LINUX_USERS_PATH).body(Body::empty())?
+            )
+            .await
+            .status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        let response = send(&app, bootstrap_request("admin", ADMIN_PASSWORD)).await;
+        let admin_cookie = session_cookie(&response);
+
+        let invalid = json!({
+            "name": "global",
+            "path": "/data/files/media",
+            "read_only": true,
+            "valid_users": [],
+            "valid_groups": [],
+            "create_mask": "0664",
+            "browseable": true,
+        });
+        let request = authed_json_request(
+            Method::POST,
+            nas_protocol::SHARES_PATH,
+            &admin_cookie,
+            invalid,
+        );
+        assert_eq!(
+            send(&app, request).await.status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+
+        let valid = json!({
+            "name": "media",
+            "path": "/data/files/media",
+            "read_only": false,
+            "valid_users": ["alice"],
+            "valid_groups": [],
+            "create_mask": "0664",
+            "browseable": true,
+        });
+        let request = authed_json_request(
+            Method::POST,
+            nas_protocol::SHARES_PATH,
+            &admin_cookie,
+            valid.clone(),
+        );
+        assert_eq!(
+            send(&app, request).await.status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        let request = Request::get(nas_protocol::SHARES_PATH)
+            .header(header::COOKIE, &admin_cookie)
+            .body(Body::empty())?;
+        let response = send(&app, request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let listing: nas_protocol::SharesResponse =
+            serde_json::from_slice(&to_bytes(response.into_body(), 65536).await?)?;
+        assert!(listing.shares.is_empty(), "写入失败必须回滚数据库");
+
+        // 直接写入一行，验证同名共享返回 409。
+        sqlx::query(
+            "INSERT INTO shares (name, path, read_only, valid_users, valid_groups, create_mask, browseable, created_at, updated_at)              VALUES ('media', '/data/files/media', 0, '', '', '0664', 1, 1, 1)",
+        )
+        .execute(&database)
+        .await?;
+        let request = authed_json_request(
+            Method::POST,
+            nas_protocol::SHARES_PATH,
+            &admin_cookie,
+            valid,
+        );
+        assert_eq!(send(&app, request).await.status(), StatusCode::CONFLICT);
+
+        let request = authed_json_request(
+            Method::POST,
+            USERS_PATH,
+            &admin_cookie,
+            json!({ "username": "reader", "password": "readonly-pass-123", "role": "readonly" }),
+        );
+        assert_eq!(send(&app, request).await.status(), StatusCode::OK);
+        let response = send(&app, login_request("reader", "readonly-pass-123")).await;
+        let reader_cookie = session_cookie(&response);
+        let request = authed_json_request(
+            Method::POST,
+            nas_protocol::SHARES_PATH,
+            &reader_cookie,
+            json!({
+                "name": "docs",
+                "path": "/data/shares/docs",
+                "read_only": true,
+                "valid_users": [],
+                "valid_groups": [],
+                "create_mask": "0644",
+                "browseable": true,
+            }),
+        );
+        assert_eq!(send(&app, request).await.status(), StatusCode::FORBIDDEN);
+        let request = Request::get(nas_protocol::SHARES_PATH)
+            .header(header::COOKIE, &reader_cookie)
+            .body(Body::empty())?;
+        assert_eq!(send(&app, request).await.status(), StatusCode::OK);
+
+        // 失败审计可查询。
+        let request = Request::get(format!("{AUDIT_PATH}?limit=20"))
+            .header(header::COOKIE, &admin_cookie)
+            .body(Body::empty())?;
+        let response = send(&app, request).await;
+        let audit: AuditResponse =
+            serde_json::from_slice(&to_bytes(response.into_body(), 65536).await?)?;
+        assert!(
+            audit
+                .events
+                .iter()
+                .any(|event| event.action == "share.create"
+                    && event.outcome == AuditOutcome::Failure),
+            "应记录共享创建失败"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn linux_user_endpoints_validate_and_require_privd()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (app, _database) = app().await?;
+        let response = send(&app, bootstrap_request("admin", ADMIN_PASSWORD)).await;
+        let cookie = session_cookie(&response);
+
+        let request = Request::get(nas_protocol::LINUX_USERS_PATH)
+            .header(header::COOKIE, &cookie)
+            .body(Body::empty())?;
+        assert_eq!(
+            send(&app, request).await.status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+
+        let request = authed_json_request(
+            Method::POST,
+            nas_protocol::LINUX_USERS_PATH,
+            &cookie,
+            json!({ "name": "root" }),
+        );
+        assert_eq!(
+            send(&app, request).await.status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+
+        let request = authed_json_request(
+            Method::POST,
+            nas_protocol::LINUX_USERS_PATH,
+            &cookie,
+            json!({ "name": "alice" }),
+        );
+        assert_eq!(
+            send(&app, request).await.status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+
+        let request = authed_json_request(
+            Method::POST,
+            "/api/v1/linux-users/alice/smb-password",
+            &cookie,
+            json!({ "password": "short" }),
+        );
+        assert_eq!(
+            send(&app, request).await.status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+
+        let request = authed_json_request(
+            Method::POST,
+            "/api/v1/linux-users/alice/lock",
+            &cookie,
+            json!({ "locked": true }),
+        );
+        assert_eq!(
+            send(&app, request).await.status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+
+        let request = Request::delete("/api/v1/linux-users/alice")
+            .header(header::COOKIE, &cookie)
+            .body(Body::empty())?;
+        assert_eq!(
+            send(&app, request).await.status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
         Ok(())
     }
 
