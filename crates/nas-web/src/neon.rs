@@ -133,60 +133,23 @@ pub(crate) fn title_glow() -> Vec<BoxShadow> {
     ]
 }
 
-/// 背景层：44px 网格 + 三处柔和光晕。
+/// 背景层：仅 44px 网格。
 ///
-/// 光晕用「大模糊半径 + 低透明度彩色 `BoxShadow`」的无内容圆角矩形模拟，
-/// 替代 v3 稿里的 `radial-gradient`（GPUI 无径向渐变）。
+/// 曾用「大 blur + 低 alpha 的彩色 `BoxShadow`」模拟 v3 稿的径向光晕，
+/// 但 GPUI 的 box-shadow 在低透明度大尺寸下仍会显出可见轮廓，
+/// 在深色背景上形成「色纸」观感。用户明确要求**删掉大块光晕**：
+/// 深色 + 网格 + 面板边缘微光已经是克制的科技感，比色斑更好。
+///
+/// 若要重新引入氛围光，应先确认 `BoxShadow` 能否做出足够柔和的效果，
+/// 否则只保留局部发光（按钮、输入框聚焦、标题区域光）。
 pub(crate) fn backdrop() -> Div {
     let dark = theme::dark();
-    // 光晕颜色：极低 alpha（0.10 / 0.08 / 0.06），越低越柔和。
-    // 注意 GPUI 的 rgba() 是 0xRRGGBBAA（alpha 在末尾），不是 CSS 的 0xAARRGGBB。
-    let (cyan, violet, blue) = if dark {
-        (0x22d3ee1a_u32, 0xa78bfa14_u32, 0x3b82f610_u32)
-    } else {
-        (0x0891b214_u32, 0x7c3aed10_u32, 0x2563eb0c_u32)
-    };
-    // 光晕本体完全透明（alpha=0），只靠 BoxShadow 扩散；元素尺寸给足，
-    // blur 远大于元素，spread 取负值让阴影从轮廓往里收缩，避免边缘外扩成硬块。
-    let halo = |left: Option<f32>,
-                top: Option<f32>,
-                right: Option<f32>,
-                bottom: Option<f32>,
-                color: u32| {
-        let mut el = div()
-            .absolute()
-            .w(px(600.))
-            .h(px(600.))
-            .rounded_full()
-            .bg(rgba(0x00000000))
-            .shadow(vec![
-                BoxShadow::new(px(0.), px(0.), rgba(color).into())
-                    .blur_radius(px(200.))
-                    .spread_radius(px(-80.)),
-            ]);
-        if let Some(v) = left {
-            el = el.left(px(v));
-        }
-        if let Some(v) = top {
-            el = el.top(px(v));
-        }
-        if let Some(v) = right {
-            el = el.right(px(v));
-        }
-        if let Some(v) = bottom {
-            el = el.bottom(px(v));
-        }
-        el
-    };
     div()
         .absolute()
         .inset_0()
         .overflow_hidden()
-        // 网格在最底层；光晕叠在其上但透明度极低，不遮挡网格。
+        // 网格在最底层，无任何遮挡。
         .child(grid_lines(if dark { 0xffffff08 } else { 0x0f172a08 }))
-        .child(halo(Some(-200.), Some(-220.), None, None, cyan))
-        .child(halo(None, None, Some(-220.), Some(-240.), violet))
-        .child(halo(Some(300.), Some(-120.), None, None, blue))
 }
 
 /// 44px 网格线。
