@@ -435,8 +435,8 @@ pub(crate) fn empty_state(
         .flex_col()
         .items_center()
         .gap_3()
-        // 高度收到 200–220px：py 32 + 图标 64 + 三行文字。
-        .py(px(32.))
+        // 高度约 200px：py 20 + 图标 64 + 三行文字，比 290px 紧凑且不局促。
+        .py(px(20.))
         .px(px(theme::V3_SPACE_6))
         .rounded(px(theme::V3_RADIUS_XL))
         .bg(rgb(p.surface))
