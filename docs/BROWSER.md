@@ -38,9 +38,16 @@
   WebAssembly/WebGL2 能力预检与 25 秒启动超时，提示可执行建议；支持 `window.__nasBootTimeoutMs`
   仅供自动化测试缩短超时。
 - 验证：412×915 进入登录页（WASM 678 ms 传输）；320×640 `scrollWidth-innerWidth=0`；
-  触摸点击用户名后焦点为 `nas-ime` textarea；禁用 WebGL 时显示「当前浏览器不支持 WebGL2/WebGL…」；
-  拦截 WASM + 3 秒超时显示「加载超时…」。截图见 `acceptance/m9-20261208/mobile-*.png`。
-- 说明：headless 模拟的 `pointer: coarse` 与真实手机可能不同；真机软键盘需部署后人工复验。
+  禁用 WebGL 时显示「当前浏览器不支持 WebGL2/WebGL…」；拦截 WASM + 3 秒超时显示「加载超时…」。
+- 输入代理：`index.html` 在 `touchend/pointerup` 捕获阶段检查点击点是否落在文本框标记内，
+  同步聚焦 GPUI 隐藏的 `#nas-ime` textarea（视觉不可见但可聚焦，font-size 16px 防 iOS 缩放），
+  并把代理定位到点击点附近；空白点击会 blur 并收起键盘。真实事件未送达时可用
+  `window.__nasInputProxy` 做诊断。headless 合成触摸可验证聚焦/失焦，但 GPUI 字段切换与
+  中文组合在合成事件下不稳定，需真机复验。
+- 首屏：静态资源 gzip/br（18.3 MB → 7.85/7.45 MB），`Cache-Control: no-cache` + ETag；
+  启动占位改为文字 + 滑动进度条，减少动效时进度条静态显示。
+- 说明：headless 模拟的 `pointer: coarse` 与真实手机可能不同；真机软键盘与中文组合需部署后人工复验。
+  截图见 `acceptance/m9-20261208/mobile-*.png`。
 
 ## 4. 已知限制
 
