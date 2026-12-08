@@ -74,6 +74,9 @@ pub(crate) fn card_in(id: impl Into<ElementId>, index: usize, card: Div) -> AnyE
 }
 
 /// 侧栏选中指示条：从旧项弹性滑到新项（高度 44、间距 8）。
+/// 旧的滑动高亮条。当前选中态改用半透明底 + 左侧竖条，
+/// 此函数保留供将来需要「滑动块」效果的场景使用。
+#[allow(dead_code)]
 pub(crate) fn nav_indicator(from: usize, to: usize) -> AnyElement {
     let row = 44.0;
     let gap = 8.0;

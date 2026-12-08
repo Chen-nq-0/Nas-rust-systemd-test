@@ -107,25 +107,22 @@ impl NetworkSource {
     pub async fn overview(&self) -> Result<NetworkOverviewResponse, NetworkError> {
         let interfaces = self.interfaces()?;
         let addresses = parse_addresses(&run_json(&self.ip, &["-j", "address", "show"]).await?);
-        let mut routes = parse_routes(
-            &run_json(&self.ip, &["-j", "route", "show", "table", "all"]).await?,
-            "inet",
-        );
+        // 只取 main 表（`ip route show` 的默认行为）：
+        // `table all` 会把 local 表里的 127.0.0.0/8 等回环条目排在前面，
+        // 导致页面只看到回环、看不到 default 与子网路由。
+        let mut routes = parse_routes(&run_json(&self.ip, &["-j", "route", "show"]).await?, "inet");
         routes.extend(parse_routes(
-            &run_json(&self.ip, &["-j", "-6", "route", "show", "table", "all"]).await?,
+            &run_json(&self.ip, &["-j", "-6", "route", "show"]).await?,
             "inet6",
         ));
+        // 排序：默认路由优先，其余按目标网段字典序，便于扫读。
         routes.sort_by(|left, right| {
-            (
-                left.family.clone(),
-                left.destination.clone(),
-                left.device.clone(),
-            )
-                .cmp(&(
-                    right.family.clone(),
-                    right.destination.clone(),
-                    right.device.clone(),
-                ))
+            right
+                .default
+                .cmp(&left.default)
+                .then_with(|| left.family.cmp(&right.family))
+                .then_with(|| left.destination.cmp(&right.destination))
+                .then_with(|| left.device.cmp(&right.device))
         });
         let dns = self.dns()?;
         let connections = self.connection_counts();

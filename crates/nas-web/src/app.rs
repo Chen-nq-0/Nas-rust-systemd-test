@@ -3712,19 +3712,14 @@ impl Render for Prototype {
         };
         let compact = shell::compact(window);
         let admin = self.is_admin();
-        let current_index = Route::ALL
-            .iter()
-            .position(|route| *route == self.route)
-            .unwrap_or(0);
         let navigation = div()
             .relative()
             .flex()
             .gap_2()
             .when(compact, |nav| nav.flex_wrap())
             .when(!compact, |nav| nav.flex_col())
-            .children(
-                (!compact).then(|| motion::nav_indicator(self.previous_route_index, current_index)),
-            )
+            // 旧的滑动高亮条已移除：它用高饱和青色实心块 + 硬编码行高计算位置，
+            // 与新选中态（半透明青底 + 左侧发光竖条）叠加会形成错位亮块。
             .children(
                 Route::ALL
                     .into_iter()
@@ -7295,6 +7290,7 @@ impl Prototype {
                 ),
             };
             neon::panel()
+                .w_full()
                 .flex()
                 .flex_col()
                 .gap_2()
