@@ -10,6 +10,12 @@ pub(super) fn sidebar() -> u32 {
 pub(super) fn sidebar_highlight() -> u32 {
     theme::palette().sidebar_highlight
 }
+pub(super) fn field() -> u32 {
+    theme::palette().field
+}
+pub(super) fn accent_hover() -> u32 {
+    theme::palette().accent_hover
+}
 pub(super) fn panel() -> u32 {
     theme::palette().panel
 }
@@ -59,7 +65,7 @@ pub(super) fn danger_soft() -> u32 {
     theme::palette().danger_soft
 }
 
-/// 统一卡片：panel 背景、1px 边框、8 圆角、16 内边距。
+/// 统一卡片：panel 背景、1px 边框、12 圆角、16 内边距、轻阴影。
 pub(super) fn card() -> Div {
     div()
         .w_full()
@@ -69,8 +75,26 @@ pub(super) fn card() -> Div {
         .p(px(16.))
         .border_1()
         .border_color(rgb(border()))
-        .rounded_md()
+        .rounded(px(12.))
         .bg(rgb(panel()))
+        .shadow(card_shadow())
+}
+
+/// macOS 式卡片阴影：低透明度、大模糊半径，让内容浮在背景上。
+pub(super) fn card_shadow() -> Vec<gpui::BoxShadow> {
+    vec![
+        gpui::BoxShadow::new(px(0.), px(8.), gpui::hsla(0., 0., 0., 0.06))
+            .blur_radius(px(24.))
+            .spread_radius(px(-4.)),
+    ]
+}
+
+pub(super) fn hover_shadow() -> Vec<gpui::BoxShadow> {
+    vec![
+        gpui::BoxShadow::new(px(0.), px(12.), gpui::hsla(0., 0., 0., 0.12))
+            .blur_radius(px(28.))
+            .spread_radius(px(-4.)),
+    ]
 }
 
 /// 区块标题：统一 16 号与顶部留白。

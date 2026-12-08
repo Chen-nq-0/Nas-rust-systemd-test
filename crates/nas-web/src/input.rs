@@ -763,17 +763,29 @@ impl Render for TextField {
             .id(self.id)
             .relative()
             .flex()
+            .items_center()
             .key_context(TEXT_FIELD_CONTEXT)
             .track_focus(&self.focus_handle(cx))
             .cursor(CursorStyle::IBeam)
             .w_full()
-            .min_h(px(48.))
-            .p(px(10.))
-            .bg(gpui::white())
+            .h(px(36.))
+            .px(px(12.))
+            .rounded(px(8.))
+            .bg(rgb(crate::shell::field()))
             .border_1()
-            .border_color(rgb(0x8693a4))
-            .text_size(px(20.))
-            .line_height(px(28.))
+            .border_color(rgb(crate::shell::border()))
+            .text_size(px(13.))
+            .line_height(px(20.))
+            .text_color(rgb(crate::shell::text()))
+            .focus(|mut style| {
+                style.border_color = Some(rgb(crate::shell::accent()).into());
+                style.background = Some(rgb(crate::shell::panel()).into());
+                style.box_shadow = Some(vec![
+                    gpui::BoxShadow::new(px(0.), px(0.), gpui::hsla(0.61, 1.0, 0.5, 0.28))
+                        .blur_radius(px(6.)),
+                ]);
+                style
+            })
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::left))

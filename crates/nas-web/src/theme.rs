@@ -107,6 +107,7 @@ impl MotionMode {
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub bg: u32,
+    pub field: u32,
     pub sidebar: u32,
     pub sidebar_highlight: u32,
     pub panel: u32,
@@ -117,6 +118,7 @@ pub struct Palette {
     pub muted: u32,
     pub accent: u32,
     pub accent_text: u32,
+    pub accent_hover: u32,
     pub accent_soft: u32,
     pub accent_soft_border: u32,
     pub success: u32,
@@ -127,17 +129,19 @@ pub struct Palette {
 }
 
 pub const LIGHT: Palette = Palette {
-    bg: 0xf2f2f7,
-    sidebar: 0xf7f7f9,
+    bg: 0xf6f5f3,
+    field: 0xefeff2,
+    sidebar: 0xf9f8f6,
     sidebar_highlight: 0xffffff,
     panel: 0xffffff,
     subtle: 0xf2f2f7,
-    border: 0xe5e5ea,
+    border: 0xe8e8ed,
     border_strong: 0xc7c7cc,
     text: 0x1d1d1f,
     muted: 0x86868b,
     accent: 0x007aff,
     accent_text: 0xffffff,
+    accent_hover: 0x0062cc,
     accent_soft: 0xd6e8ff,
     accent_soft_border: 0x99c9ff,
     success: 0x34c759,
@@ -149,6 +153,7 @@ pub const LIGHT: Palette = Palette {
 
 pub const DARK: Palette = Palette {
     bg: 0x1c1c1e,
+    field: 0x3a3a3c,
     sidebar: 0x232325,
     sidebar_highlight: 0x3a3a3c,
     panel: 0x2c2c2e,
@@ -159,6 +164,7 @@ pub const DARK: Palette = Palette {
     muted: 0x98989d,
     accent: 0x0a84ff,
     accent_text: 0xffffff,
+    accent_hover: 0x409cff,
     accent_soft: 0x0a2540,
     accent_soft_border: 0x1c4f80,
     success: 0x30d158,

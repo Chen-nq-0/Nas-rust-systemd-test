@@ -190,13 +190,28 @@ fn panel(title: &'static str) -> Div {
         .bg(rgb(shell::panel()))
         .border_1()
         .border_color(rgb(shell::border()))
-        .rounded_md()
-        .child(div().text_size(px(16.)).child(title))
+        .rounded_xl()
+        .shadow(shell::card_shadow())
+        .hover(|mut style| {
+            style.box_shadow = Some(shell::hover_shadow());
+            style
+        })
+        .child(
+            div()
+                .text_size(px(17.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(title),
+        )
 }
 
 fn value_panel(title: &'static str, value: String, detail: String) -> Div {
     panel(title)
-        .child(div().text_size(px(28.)).child(value))
+        .child(
+            div()
+                .text_size(px(24.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(value),
+        )
         .child(muted(detail))
 }
 
@@ -216,7 +231,7 @@ fn reading(label: impl Into<gpui::SharedString>, value: impl IntoElement) -> Div
 fn muted(text: impl Into<gpui::SharedString>) -> Div {
     div()
         .min_w(px(0.))
-        .text_size(px(13.))
+        .text_size(px(12.))
         .text_color(rgb(shell::muted()))
         .child(text.into())
 }

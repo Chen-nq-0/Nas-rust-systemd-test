@@ -933,7 +933,7 @@ impl Prototype {
                 .right(px(16.))
                 .w(px(360.))
                 .p(px(14.))
-                .rounded_lg()
+                .rounded(px(10.))
                 .border_1()
                 .border_color(rgb(color))
                 .bg(rgb(shell::panel()))
@@ -1968,28 +1968,44 @@ impl Prototype {
                 .into_any_element()
         };
         let mut card = div()
-            .w(px(420.))
+            .w(px(380.))
             .max_w_full()
-            .p(px(24.))
+            .p(px(28.))
             .flex()
             .flex_col()
             .gap_3()
             .border_1()
             .border_color(rgb(shell::border()))
-            .rounded_lg()
+            .rounded(px(12.))
             .bg(rgb(shell::panel()))
-            .child(div().text_size(px(26.)).child(title))
+            .shadow(shell::card_shadow())
             .child(
                 div()
-                    .text_sm()
+                    .text_size(px(24.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .text_size(px(13.))
                     .text_color(rgb(shell::muted()))
                     .child(description.to_owned()),
             );
         if matches!(self.auth, AuthState::Setup | AuthState::Login) {
             card = card
-                .child(div().text_sm().child("用户名"))
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .child("用户名"),
+                )
                 .child(self.username_field.clone())
-                .child(div().text_sm().child("密码"))
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .child("密码"),
+                )
                 .child(self.password_field.clone())
                 .child(
                     control(
@@ -2001,6 +2017,7 @@ impl Prototype {
                         },
                         false,
                     )
+                    .w(px(108.))
                     .text_sm()
                     .on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.toggle_password(cx))),
                 );
@@ -2046,13 +2063,18 @@ impl Prototype {
                     .justify_center()
                     .min_h(px(48.))
                     .px(px(16.))
+                    .rounded(px(10.))
                     .bg(if self.auth_busy {
                         rgb(shell::accent_soft_border())
                     } else {
                         rgb(shell::accent())
                     })
-                    .text_color(rgb(shell::panel()))
+                    .text_color(rgb(shell::accent_text()))
+                    .text_size(px(13.))
+                    .font_weight(gpui::FontWeight::MEDIUM)
                     .cursor_pointer()
+                    .hover(|style| style.bg(rgb(shell::accent_hover())))
+                    .active(|style| style.opacity(0.9))
                     .child(if self.auth_busy {
                         "请稍候…".to_owned()
                     } else {
@@ -2376,7 +2398,7 @@ impl Prototype {
                 .p(px(16.))
                 .border_1()
                 .border_color(rgb(shell::border()))
-                .rounded_lg()
+                .rounded(px(12.))
                 .bg(rgb(shell::panel()))
                 .child(
                     div()
@@ -2503,7 +2525,7 @@ impl Prototype {
             .p(px(20.))
             .border_1()
             .border_color(rgb(shell::border()))
-            .rounded_lg()
+            .rounded(px(12.))
             .bg(rgb(shell::panel()))
             .flex()
             .flex_col()
@@ -2566,7 +2588,7 @@ impl Prototype {
             .p(px(20.))
             .border_1()
             .border_color(rgb(shell::border()))
-            .rounded_lg()
+            .rounded(px(12.))
             .bg(rgb(shell::panel()))
             .flex()
             .flex_col()
@@ -3057,7 +3079,7 @@ impl Prototype {
             .p(px(16.))
             .border_1()
             .border_color(rgb(shell::border()))
-            .rounded_lg()
+            .rounded(px(12.))
             .bg(rgb(shell::panel()))
             .child(
                 div()
@@ -3140,7 +3162,7 @@ fn network_service_card(service: &NetworkServiceState) -> impl IntoElement {
         .p(px(16.))
         .border_1()
         .border_color(rgb(shell::border()))
-        .rounded_lg()
+        .rounded(px(12.))
         .bg(rgb(shell::panel()))
         .child(div().text_size(px(13.)).child(service.unit.clone()))
         .child(
@@ -3191,13 +3213,15 @@ fn row_button(key: String, label: String, event: RowActionKind) -> gpui::Statefu
         .min_h(px(44.))
         .min_w(px(44.))
         .px(px(14.))
-        .rounded_lg()
+        .rounded(px(10.))
         .border_1()
         .border_color(rgb(shell::border()))
         .bg(rgb(shell::panel()))
         .text_color(rgb(shell::text()))
+        .text_size(px(13.))
         .cursor_pointer()
         .hover(|style| style.bg(rgb(shell::subtle())))
+        .active(|style| style.bg(rgb(shell::border())))
         .child(label)
         .child(
             canvas(
@@ -3224,15 +3248,14 @@ fn primary_button(key: String, label: String, event: RowActionKind) -> gpui::Sta
         .min_h(px(44.))
         .min_w(px(44.))
         .px(px(18.))
-        .rounded_lg()
+        .rounded(px(10.))
         .bg(rgb(shell::accent()))
         .text_color(rgb(shell::accent_text()))
+        .text_size(px(13.))
+        .font_weight(gpui::FontWeight::MEDIUM)
         .cursor_pointer()
-        .hover(|style| {
-            style
-                .bg(rgb(shell::accent_soft()))
-                .text_color(rgb(shell::text()))
-        })
+        .hover(|style| style.bg(rgb(shell::accent_hover())))
+        .active(|style| style.bg(rgb(shell::accent_hover())).opacity(0.9))
         .child(label)
         .child(
             canvas(
@@ -3259,7 +3282,7 @@ fn danger_button(key: String, label: String, event: RowActionKind) -> gpui::Stat
         .min_h(px(44.))
         .min_w(px(44.))
         .px(px(14.))
-        .rounded_lg()
+        .rounded(px(10.))
         .bg(rgb(shell::danger_soft()))
         .text_color(rgb(shell::danger()))
         .cursor_pointer()
@@ -3297,7 +3320,7 @@ fn nav_control(
         .min_w(px(48.))
         .min_h(px(44.))
         .px(px(12.))
-        .rounded_lg()
+        .rounded(px(10.))
         .bg(if current {
             rgba(0x00000000)
         } else {
@@ -3934,7 +3957,7 @@ impl Prototype {
                     .items_center()
                     .gap_2()
                     .p(px(10.))
-                    .rounded_lg()
+                    .rounded(px(10.))
                     .bg(rgb(if selected {
                         shell::accent_soft()
                     } else {
@@ -4493,7 +4516,7 @@ impl Prototype {
                 .p(px(16.))
                 .border_1()
                 .border_color(rgb(shell::border()))
-                .rounded_lg()
+                .rounded(px(12.))
                 .bg(rgb(shell::panel()))
                 .child(
                     div()
@@ -5548,7 +5571,7 @@ impl Prototype {
                 .p(px(16.))
                 .border_1()
                 .border_color(rgb(shell::border()))
-                .rounded_lg()
+                .rounded(px(12.))
                 .bg(rgb(shell::panel()))
                 .child(
                     div()
@@ -5609,7 +5632,7 @@ impl Prototype {
                 .p(px(16.))
                 .border_1()
                 .border_color(rgb(shell::border()))
-                .rounded_lg()
+                .rounded(px(12.))
                 .bg(rgb(shell::panel()))
                 .child(
                     div()
@@ -5853,7 +5876,7 @@ impl Prototype {
                     .p(px(10.))
                     .border_1()
                     .border_color(rgb(shell::border()))
-                    .rounded_lg()
+                    .rounded(px(12.))
                     .bg(rgb(shell::panel()))
                     .child(
                         div()
@@ -6133,7 +6156,7 @@ impl Prototype {
                     .p(px(16.))
                     .border_1()
                     .border_color(rgb(shell::border()))
-                    .rounded_lg()
+                    .rounded(px(12.))
                     .bg(rgb(shell::panel()))
                     .child(
                         div()
@@ -6294,7 +6317,7 @@ impl Prototype {
                 .flex_col()
                 .gap_1()
                 .p(px(16.))
-                .rounded_lg()
+                .rounded(px(10.))
                 .border_1()
                 .border_color(rgb(shell::border()))
                 .bg(rgb(shell::panel()))
@@ -6703,7 +6726,7 @@ impl Prototype {
                         .p(px(16.))
                         .border_1()
                         .border_color(rgb(shell::border()))
-                        .rounded_lg()
+                        .rounded(px(12.))
                         .bg(rgb(shell::panel()))
                         .child(
                             div()
@@ -6778,7 +6801,7 @@ impl Prototype {
                     .p(px(16.))
                     .border_1()
                     .border_color(rgb(shell::border()))
-                    .rounded_lg()
+                    .rounded(px(12.))
                     .bg(rgb(shell::panel()))
                     .child(
                         div()
@@ -6863,7 +6886,7 @@ impl Prototype {
             .p(px(16.))
             .border_1()
             .border_color(rgb(shell::border()))
-            .rounded_lg()
+            .rounded(px(12.))
             .bg(rgb(shell::panel()))
             .child(div().text_sm().text_color(rgb(shell::muted())).child(
                 "候选配置只允许 .network 文件；应用后必须在 120 秒内确认，否则系统自动恢复旧配置。\
@@ -6926,7 +6949,7 @@ impl Prototype {
                 .p(px(16.))
                 .border_1()
                 .border_color(rgb(shell::border()))
-                .rounded_lg()
+                .rounded(px(12.))
                 .bg(rgb(shell::panel()))
                 .child(
                     div()
