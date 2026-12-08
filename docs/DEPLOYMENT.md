@@ -24,6 +24,9 @@
 - [ ] 确认 `/data/mnt` 不存在（首次部署会创建，权限 `0755`）。
 - [ ] 确认已安装 samba（`pacman -Q samba`），`smb.service` 可用；安装脚本会校验 `smb.conf` 是否包含受控 include。
 - [ ] 记录当前监听与连接：`ss -ltnp | grep 8080`、`systemctl status nasd nas-privd`。
+- [ ] 注意监听地址的来源：unit 模板默认 `NASD_LISTEN=0.0.0.0:8080`，`EnvironmentFile=-/etc/rust-nas/nasd.env`
+      在 unit 之后加载，同名变量会覆盖模板。实际值以 `systemctl show nasd -p Environment` 与
+      `ss -ltnp` 为准，不要只看 unit 文件；局域网访问依赖 `0.0.0.0:8080`（或明确的 LAN 地址）。
 
 ## 2. 备份（root）
 
@@ -61,9 +64,10 @@ sudo deploy/install.sh
       `RestrictAddressFamilies=AF_UNIX AF_NETLINK`、`PrivateDevices=no`、
       `ReadWritePaths` 含 `/data/mnt /etc/systemd/network` 与 `-/var/lib/rust-nas/network-backup`
       `-/var/lib/rust-nas/network-transactions`。
-- [ ] 核对 `/etc/rust-nas/nasd.env` 的 `NASD_LISTEN`、`NASD_DB_PATH`、`NASD_WEB_DIST`、
+- [ ] 核对 `/etc/rust-nas/nasd.env` 的 `NASD_LISTEN`（局域网访问应为 `0.0.0.0:8080`）、`NASD_DB_PATH`、`NASD_WEB_DIST`、
       `NASD_PRIVD_SOCKET`、`NASD_FILES_ROOT=/data/files`；该文件为 `0640 root:nasd`，需 root 查看。
       `NASD_FILES_ROOT` 缺失会导致文件接口 503，`deploy/config/nasd.env.example` 已提供默认值。
+      确认 unit 模板包含 `EnvironmentFile=-/etc/rust-nas/nasd.env`，否则 env 文件不会生效。
 - [ ] 核对 `/etc/rust-nas/privd.env` 的 `NAS_PRIVD_ALLOWED_UID` 等于 `id -u nasd`。
 - [ ] 核对 `/data/files` 属主与权限、`/data/mnt` 与 `/data/shares` 权限。
 - [ ] 核对 `/etc/samba/rust-nas.conf` 存在且 `testparm -s` 通过；`smb.service` 运行中。
