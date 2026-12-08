@@ -112,14 +112,19 @@ fn extract(device: &str, value: &Value, success: bool) -> SmartHealth {
         .get("smart_status")
         .and_then(|status| status.get("passed"))
         .and_then(Value::as_bool);
-    let message = if passed.is_none() {
+    // smartctl 7.x 把说明放在顶层 messages；部分版本嵌在 smartctl.messages 下。
+    let messages = |value: &Value| -> Option<String> {
         value
-            .get("messages")
-            .and_then(Value::as_array)
-            .and_then(|items| items.first())
-            .and_then(|item| item.get("string"))
-            .and_then(Value::as_str)
+            .get("messages")?
+            .as_array()?
+            .first()?
+            .get("string")?
+            .as_str()
             .map(str::to_owned)
+    };
+    let message = if passed.is_none() {
+        messages(value)
+            .or_else(|| value.get("smartctl").and_then(messages))
             .or_else(|| (!success).then(|| "smartctl 返回非零状态".to_owned()))
     } else {
         None
@@ -161,6 +166,16 @@ mod tests {
         let health = extract("sdz", &unsupported, false);
         assert_eq!(health.passed, None);
         assert_eq!(health.message.as_deref(), Some("Unknown USB bridge"));
+
+        let nested = serde_json::json!({
+            "smartctl": {"messages": [{"string": "Smartctl open device: /dev/sda failed: Permission denied"}]}
+        });
+        let health = extract("sda", &nested, false);
+        assert_eq!(health.passed, None);
+        assert_eq!(
+            health.message.as_deref(),
+            Some("Smartctl open device: /dev/sda failed: Permission denied")
+        );
     }
 
     #[test]

@@ -195,6 +195,21 @@ Rust NAS
 -   上传采用显式分片会话而非一次性请求：进度可计算、可取消、失败可续传，且提交前目标文件不可见；临时文件与目标同盘以获得原子重命名。
 -   跨设备移动返回明确错误并要求改用复制，不做隐式“复制+删除”，以免在失败时出现半完成状态。
 
+## D019：存储特权边界与受控挂载
+
+-   `nasd` 继续以 `PrivateDevices=yes`、空 capability 运行，不直接访问块设备。只读清单因此改用
+    `/sys/block`、`/proc/self/mountinfo` 与 `/run/udev/data`（UUID、文件系统、完整型号），
+    不依赖 `/dev/disk/by-uuid`。
+-   SMART 查询经 `nas-privd` 执行固定参数数组的 `/usr/bin/smartctl`，10 秒超时并杀掉子进程；
+    只有未配置特权助手的本地开发环境允许 `nasd` 直接调用。`nas-privd` 因此增加
+    `CAP_SYS_ADMIN`、`CAP_SYS_RAWIO` 并关闭 `PrivateDevices`，这是特权助手职责范围内的最小扩展。
+-   受控挂载只允许 `/data/mnt/<名称>`，文件系统限 `xfs`/`ext4`/`btrfs`/`vfat`/`exfat`，
+    挂载参数固定 `nosuid,nodev`；挂载点必须为空，已挂载目标与设备一律拒绝，不做“先卸载再挂载”。
+    挂载成功后核对 `/proc/self/mounts`，失败自动回滚卸载；卸载不使用惰性卸载。
+-   privd 以 `ReadWritePaths=/data/mnt` 作为唯一可写路径；挂载不写入 `/etc/fstab`，重启后需手动挂载，
+    自动挂载留待单独设计。
+-   分区与格式化只完成交互和安全设计（见 `docs/STORAGE.md`），不实现、不暴露 API；实现前需要单独评审。
+
 ## 修改决策的流程
 
 如果确实需要修改上述决定：

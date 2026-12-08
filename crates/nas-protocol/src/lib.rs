@@ -388,6 +388,8 @@ pub struct DiskInfo {
     pub name: String,
     pub model: Option<String>,
     pub serial: Option<String>,
+    /// 传输总线，例如 `ata`、`usb`、`nvme`。
+    pub bus: Option<String>,
     pub size_bytes: u64,
     pub rotational: bool,
     pub removable: bool,

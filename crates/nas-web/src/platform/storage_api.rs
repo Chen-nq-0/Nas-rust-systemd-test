@@ -2,13 +2,18 @@
 
 use nas_protocol::{
     DisksResponse, MountRequest, MountResponse, STORAGE_DISKS_PATH, STORAGE_MOUNTS_PATH,
-    SmartHealth,
+    SYSTEM_METRICS_PATH, SmartHealth, SystemMetricsResponse,
 };
 
 use super::http::{get_json, parse_json, response_error, send};
 
 pub(crate) async fn disks() -> Result<DisksResponse, String> {
     get_json(STORAGE_DISKS_PATH).await
+}
+
+/// 挂载容量复用仪表盘的指标接口，保证与概览页数值一致。
+pub(crate) async fn capacity() -> Result<SystemMetricsResponse, String> {
+    get_json(SYSTEM_METRICS_PATH).await
 }
 
 pub(crate) async fn smart(name: &str) -> Result<SmartHealth, String> {

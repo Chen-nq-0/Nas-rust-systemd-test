@@ -8,8 +8,8 @@ use wasm_bindgen::prelude::wasm_bindgen;
 
 use nas_protocol::{
     AuditEventSummary, AuditOutcome, DiskInfo, FileEntry, FileKind, JobState, JobSummary,
-    ListOrder, ListSort, MountRequest, PreviewKind, PreviewResponse, SessionInfo, SmartHealth,
-    SystemMetricsResponse, TrashEntry, UserRole, UserSummary,
+    ListOrder, ListSort, MountCapacity, MountRequest, PreviewKind, PreviewResponse, SessionInfo,
+    SmartHealth, SystemMetricsResponse, TrashEntry, UserRole, UserSummary,
 };
 
 use crate::dashboard::{self, MetricHistory};
@@ -223,6 +223,7 @@ struct Prototype {
     storage_smart_loading: Option<String>,
     storage_mount: Option<MountDraft>,
     storage_unmount: Option<String>,
+    storage_capacity: Option<Vec<MountCapacity>>,
     mount_filesystem: &'static str,
     mount_device_field: Entity<TextField>,
     mount_name_field: Entity<TextField>,
@@ -467,6 +468,7 @@ impl Prototype {
             storage_smart_loading: None,
             storage_mount: None,
             storage_unmount: None,
+            storage_capacity: None,
             mount_filesystem: MOUNT_FILESYSTEMS[0],
             mount_device_field,
             mount_name_field,
@@ -3211,6 +3213,7 @@ impl Prototype {
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = storage_api::disks().await;
+            let capacity = storage_api::capacity().await;
             let _ = this.update(cx, |view, cx| {
                 view.storage_loading = false;
                 match result {
@@ -3221,6 +3224,7 @@ impl Prototype {
                         view.storage_error = Some(message);
                     }
                 }
+                view.storage_capacity = capacity.ok().and_then(|metrics| metrics.mounts);
                 cx.notify();
             });
         })
@@ -3503,6 +3507,12 @@ impl Prototype {
                                 "固态硬盘"
                             },
                         ))
+                        .when(disk.bus.is_some(), |row| {
+                            row.child(div().text_sm().text_color(rgb(shell::MUTED)).child(format!(
+                                "接口 {}",
+                                disk.bus.clone().unwrap_or_default().to_uppercase()
+                            )))
+                        })
                         .when(disk.removable, |row| {
                             row.child(div().text_sm().child("可移动"))
                         })
@@ -3644,6 +3654,50 @@ impl Prototype {
                 })
         });
 
+        let capacity_panel = self.storage_capacity.as_ref().map(|mounts| {
+            let mut panel = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(div().text_size(px(13.)).child("挂载容量"));
+            for mount in mounts {
+                let percent = if mount.total_bytes == 0 {
+                    0.0
+                } else {
+                    mount.used_bytes as f64 * 100.0 / mount.total_bytes as f64
+                };
+                panel = panel.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .min_w(px(160.))
+                                .flex_1()
+                                .text_size(px(13.))
+                                .child(format!("{} · {}", mount.source, mount.filesystem)),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(shell::MUTED))
+                                .child(mount.mount_point.clone()),
+                        )
+                        .child(div().text_sm().text_color(rgb(shell::MUTED)).child(format!(
+                            "{} / {}（{percent:.0}%）· 可用 {}",
+                            Self::format_size(mount.used_bytes),
+                            Self::format_size(mount.total_bytes),
+                            Self::format_size(mount.available_bytes)
+                        ))),
+                );
+            }
+            panel
+        });
+
         let mut mount_panel = div().w_full().flex().flex_col().gap_2();
         if admin {
             mount_panel = mount_panel
@@ -3751,6 +3805,7 @@ impl Prototype {
                 page.child(div().text_sm().child("正在读取存储信息…"))
             })
             .children(smart_panel)
+            .children(capacity_panel)
             .child(rows)
             .children(
                 (admin || self.storage_mount.is_some() || self.storage_unmount.is_some())

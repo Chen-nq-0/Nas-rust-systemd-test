@@ -100,8 +100,11 @@ pub fn disks(sysfs: &Sysfs) -> Result<Vec<DiskInfo>, StorageError> {
         partitions.sort_by(|a, b| a.name.cmp(&b.name));
         disks.push(DiskInfo {
             name: name.clone(),
-            model: read_trim(&root.join("device/model")),
+            // sysfs 的 ATA model 会被截断到 16 个字符，优先使用 udev 的完整型号。
+            model: udev_model(sysfs, &root.join("dev"))
+                .or_else(|| read_trim(&root.join("device/model"))),
             serial: read_trim(&root.join("device/serial")),
+            bus: udev_property(sysfs, &root.join("dev"), "ID_BUS"),
             size_bytes: size.saturating_mul(512),
             rotational: read_u64(&root.join("queue/rotational")).unwrap_or(0) == 1,
             removable: read_u64(&root.join("removable")).unwrap_or(0) == 1,
@@ -130,24 +133,53 @@ fn read_u64(path: &Path) -> io::Result<u64> {
         .map_err(|_| io::Error::other("字段不是数字"))
 }
 
+/// 读取 udev 记录并返回其中的属性值。
+fn udev_property(sysfs: &Sysfs, dev_file: &Path, key: &str) -> Option<String> {
+    let id = read_trim(dev_file)?;
+    let data = fs::read_to_string(sysfs.udev_data.join(format!("b{id}"))).ok()?;
+    let prefix = format!("E:{key}=");
+    data.lines()
+        .find_map(|line| line.strip_prefix(&prefix).map(str::to_owned))
+}
+
+/// 解码 udev 的 `\xNN` 转义，并去掉尾部填充空格。
+fn decode_udev_escaped(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'\\'
+            && index + 3 < bytes.len()
+            && bytes[index + 1] == b'x'
+            && let (Ok(high), Ok(low)) = (
+                u8::from_str_radix(&value[index + 2..index + 3], 16),
+                u8::from_str_radix(&value[index + 3..index + 4], 16),
+            )
+        {
+            decoded.push(high * 16 + low);
+            index += 4;
+            continue;
+        }
+        decoded.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&decoded).trim().to_owned()
+}
+
+/// 优先使用 udev 记录的完整磁盘型号。
+fn udev_model(sysfs: &Sysfs, dev_file: &Path) -> Option<String> {
+    let value = udev_property(sysfs, dev_file, "ID_MODEL_ENC")
+        .or_else(|| udev_property(sysfs, dev_file, "ID_MODEL"))?;
+    let decoded = decode_udev_escaped(&value);
+    (!decoded.is_empty()).then_some(decoded)
+}
+
 /// 从 udev 数据库（`/run/udev/data/b<major>:<minor>`）读取 UUID 与文件系统。
 fn udev_properties(sysfs: &Sysfs, dev_file: &Path) -> (Option<String>, Option<String>) {
-    let Some(id) = read_trim(dev_file) else {
-        return (None, None);
-    };
-    let Ok(data) = fs::read_to_string(sysfs.udev_data.join(format!("b{id}"))) else {
-        return (None, None);
-    };
-    let mut uuid = None;
-    let mut filesystem = None;
-    for line in data.lines() {
-        if let Some(value) = line.strip_prefix("E:ID_FS_UUID=") {
-            uuid = Some(value.to_owned());
-        } else if let Some(value) = line.strip_prefix("E:ID_FS_TYPE=") {
-            filesystem = Some(value.to_owned());
-        }
-    }
-    (uuid, filesystem)
+    (
+        udev_property(sysfs, dev_file, "ID_FS_UUID"),
+        udev_property(sysfs, dev_file, "ID_FS_TYPE"),
+    )
 }
 
 fn read_trim(path: &Path) -> Option<String> {
@@ -271,5 +303,14 @@ mod tests {
             (Some("5f4b-4276".to_owned()), Some("xfs".to_owned()))
         );
         std::fs::remove_dir_all(&dir).expect("清理");
+    }
+
+    #[test]
+    fn udev_model_escapes_are_decoded_and_padding_trimmed() {
+        assert_eq!(
+            decode_udev_escaped("WDC\\x20WD5000BPVT-75HXZT3\\x20\\x20"),
+            "WDC WD5000BPVT-75HXZT3"
+        );
+        assert_eq!(decode_udev_escaped("tigo_SSD_480GB"), "tigo_SSD_480GB");
     }
 }
