@@ -3560,8 +3560,10 @@ fn nav_control(
     hovered: bool,
 ) -> gpui::Stateful<gpui::Div> {
     let p = theme::v3();
-    // 选中项：半透明青底 + 左侧发光竖条 + 青色文字。
-    // 高饱和实心青留给主按钮，避免与按钮抢焦点。
+    // 选中态分两层，确保内容永不被背景盖住：
+    //   底层 absolute inset_0 = 半透明青底 + 左侧发光竖条
+    //   上层 relative         = 图标 + 文字
+    // 底色用 8% 青（0x22d3ee14），比 10% 更淡，避免整块感。
     let mut item = div()
         .id(id)
         .relative()
@@ -3573,44 +3575,56 @@ fn nav_control(
         .min_h(px(40.))
         .px(px(12.))
         .rounded(px(theme::V3_RADIUS_MD))
-        .bg(if current {
-            rgba(0x22d3ee1a)
-        } else {
-            rgba(0x00000000)
-        })
-        .text_color(rgb(if current { theme::NEON_CYAN } else { p.t2 }))
         .cursor_pointer()
         .when(!current, |item| {
             item.hover(|mut style| {
                 style.background = Some(neon::row_hover_bg().into());
                 style
             })
-        })
-        .child(icons::nav_icon(
-            icon,
-            if current { theme::NEON_CYAN } else { p.t3 },
-            if hovered { 1.06 } else { 1.0 },
-        ))
-        .child(div().text_size(px(theme::V3_FS_13)).child(label));
+        });
+
+    // 底层：选中背景 + 左侧竖条（absolute，永远在内容之下）。
     if current {
-        // 左侧发光竖条：3px 宽 + 青色发光。
         item = item.child(
             div()
                 .absolute()
-                .left(px(0.))
-                .top(px(8.))
-                .bottom(px(8.))
-                .w(px(3.))
-                .rounded(px(2.))
-                .bg(rgb(theme::NEON_CYAN))
-                .shadow(vec![
-                    gpui::BoxShadow::new(px(0.), px(0.), rgba(0xaa22d3ee).into())
-                        .blur_radius(px(8.))
-                        .spread_radius(px(0.)),
-                ]),
+                .inset_0()
+                .rounded(px(theme::V3_RADIUS_MD))
+                .bg(rgba(0x22d3ee14))
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(0.))
+                        .top(px(8.))
+                        .bottom(px(8.))
+                        .w(px(3.))
+                        .rounded(px(2.))
+                        .bg(rgb(theme::NEON_CYAN))
+                        .shadow(vec![
+                            gpui::BoxShadow::new(px(0.), px(0.), rgba(0xaa22d3ee).into())
+                                .blur_radius(px(8.))
+                                .spread_radius(px(0.)),
+                        ]),
+                ),
         );
     }
+
+    // 上层：内容用 relative，保证绘制在背景之上。
     item.child(
+        div()
+            .relative()
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_color(rgb(if current { theme::NEON_CYAN } else { p.t2 }))
+            .child(icons::nav_icon(
+                icon,
+                if current { theme::NEON_CYAN } else { p.t3 },
+                if hovered { 1.06 } else { 1.0 },
+            ))
+            .child(div().text_size(px(theme::V3_FS_13)).child(label)),
+    )
+    .child(
         canvas(
             |_, _, _| (),
             move |bounds, (), _, _| platform::position_row_action(id, bounds),
@@ -7366,6 +7380,8 @@ impl Prototype {
                     .w_full()
                     .flex()
                     .flex_wrap()
+                    // items_start：两栏各自高度独立，DNS 不被路由表拉高。
+                    .items_start()
                     .gap_3()
                     .child(routes.flex_1().min_w(px(320.)))
                     .children(dns),
