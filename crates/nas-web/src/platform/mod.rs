@@ -85,6 +85,7 @@ pub(crate) enum PlatformEvent {
     JobsOffline,
     /// 行内操作：由原生无障碍按钮点击后回传。
     RowAction(RowActionKind),
+    HoverNav(Option<usize>),
 }
 
 /// 行内操作种类。页面渲染时声明，按钮点击后按种类分派。

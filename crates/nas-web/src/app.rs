@@ -1,8 +1,8 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, time::Duration};
 
 use gpui::{
     Animation, AnimationExt, App, ClickEvent, Context, Entity, Focusable, KeyBinding, Render,
-    Window, WindowOptions, canvas, div, prelude::*, px, rgb,
+    Window, WindowOptions, canvas, div, prelude::*, px, rgb, rgba,
 };
 use wasm_bindgen::prelude::wasm_bindgen;
 
@@ -21,6 +21,7 @@ use crate::input::{
     Backspace, Copy, Cut, Delete, End, Home, Left, NextField, Paste, PreviousField, Right,
     SelectAll, Submit, TEXT_FIELD_CONTEXT, TextField,
 };
+use crate::motion;
 use crate::platform::{
     self, AuthProbe, PlatformEvent, RowActionKind, SelectedFile, ServerStatus, files_api, logs_api,
     network_api, shares_api, storage_api,
@@ -348,6 +349,9 @@ struct Prototype {
     notifications: Vec<Notice>,
     unread_notices: usize,
     notifications_open: bool,
+    toast: Option<Notice>,
+    hovered_nav: Option<usize>,
+    previous_route_index: usize,
     job_filter: JobFilter,
     audit_failed_only: bool,
     system_logs: Option<SystemLogsResponse>,
@@ -512,6 +516,10 @@ impl Prototype {
                     PlatformEvent::RowAction(action) => {
                         this.update(cx, |view, cx| view.apply_row_action(action, cx))
                     }
+                    PlatformEvent::HoverNav(index) => this.update(cx, |view, cx| {
+                        view.hovered_nav = index;
+                        cx.notify();
+                    }),
                 };
                 if result.is_err() {
                     break;
@@ -716,6 +724,9 @@ impl Prototype {
             notifications: Vec::new(),
             unread_notices: 0,
             notifications_open: false,
+            toast: None,
+            hovered_nav: None,
+            previous_route_index: 0,
             job_filter: JobFilter::All,
             audit_failed_only: false,
             system_logs: None,
@@ -804,6 +815,10 @@ impl Prototype {
             if self.route == Route::Overview {
                 self.stop_metrics();
             }
+            self.previous_route_index = Route::ALL
+                .iter()
+                .position(|candidate| *candidate == self.route)
+                .unwrap_or(0);
             self.route = route;
             if route == Route::Tasks && matches!(self.auth, AuthState::SignedIn(_)) {
                 self.refresh_jobs(cx);
@@ -903,6 +918,35 @@ impl Prototype {
                 )
                 .into_any_element()
         }
+    }
+
+    fn render_toast(&self, notice: &Notice) -> impl IntoElement {
+        let (label, color) = match notice.level {
+            NoticeLevel::Info => ("信息", shell::accent()),
+            NoticeLevel::Success => ("成功", shell::success()),
+            NoticeLevel::Error => ("失败", shell::danger()),
+        };
+        motion::toast_in(
+            div()
+                .absolute()
+                .top(px(12.))
+                .right(px(16.))
+                .w(px(360.))
+                .p(px(14.))
+                .rounded_lg()
+                .border_1()
+                .border_color(rgb(color))
+                .bg(rgb(shell::panel()))
+                .shadow_md()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().text_size(px(12.)).text_color(rgb(color)).child(label))
+                        .child(div().text_size(px(13.)).child(notice.message.clone())),
+                ),
+        )
     }
 
     fn is_fixture(&self) -> bool {
@@ -3238,6 +3282,7 @@ fn nav_control(
     icon: Icon,
     current: bool,
     compact: bool,
+    hovered: bool,
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
@@ -3251,7 +3296,7 @@ fn nav_control(
         .px(px(12.))
         .rounded_lg()
         .bg(if current {
-            rgb(shell::accent())
+            rgba(0x00000000)
         } else {
             rgb(shell::sidebar())
         })
@@ -3263,6 +3308,7 @@ fn nav_control(
         .child(icons::nav_icon(
             icon,
             if current { 0xffffff } else { shell::muted() },
+            if hovered { 1.06 } else { 1.0 },
         ))
         .child(div().text_size(px(13.)).child(label))
         .child(
@@ -3357,23 +3403,38 @@ impl Render for Prototype {
         };
         let compact = shell::compact(window);
         let admin = self.is_admin();
+        let current_index = Route::ALL
+            .iter()
+            .position(|route| *route == self.route)
+            .unwrap_or(0);
         let navigation = div()
+            .relative()
             .flex()
             .gap_2()
             .when(compact, |nav| nav.flex_wrap())
             .when(!compact, |nav| nav.flex_col())
             .children(
+                (!compact).then(|| motion::nav_indicator(self.previous_route_index, current_index)),
+            )
+            .children(
                 Route::ALL
                     .into_iter()
-                    .filter(move |route| !route.admin_only() || admin)
-                    .map(|route| {
+                    .enumerate()
+                    .filter(move |(_, route)| !route.admin_only() || admin)
+                    .map(|(index, route)| {
+                        let hovered = self.hovered_nav == Some(index);
                         nav_control(
                             route.link_id(),
                             route.title(),
                             route.icon(),
                             route == self.route,
                             compact,
+                            hovered,
                         )
+                        .on_hover(move |hovered: &bool, _, _| {
+                            let _ = platform::events_sender()
+                                .try_send(PlatformEvent::HoverNav(hovered.then_some(index)));
+                        })
                         .on_click(move |_, _, _| platform::navigate(route.path()))
                     }),
             )
@@ -3414,6 +3475,11 @@ impl Render for Prototype {
                 wrapper.child(self.render_notifications())
             })
             .child(page);
+        let page = div()
+            .w_full()
+            .relative()
+            .child(motion::page_in(page))
+            .children(self.toast.as_ref().map(|toast| self.render_toast(toast)));
         shell::layout(window, self.route.title(), &self.server, navigation, page).into_any_element()
     }
 }
@@ -3855,7 +3921,9 @@ impl Prototype {
             } else {
                 platform::format_timestamp(entry.modified)
             };
-            rows = rows.child(
+            rows = rows.child(motion::card_in(
+                format!("file-{}", entry.path),
+                index,
                 div()
                     .w_full()
                     .flex()
@@ -3863,7 +3931,12 @@ impl Prototype {
                     .items_center()
                     .gap_2()
                     .p(px(10.))
-                    .bg(rgb(if selected { 0xe8f0fd } else { shell::panel() }))
+                    .rounded_lg()
+                    .bg(rgb(if selected {
+                        shell::accent_soft()
+                    } else {
+                        shell::panel()
+                    }))
                     .border_b_1()
                     .border_color(rgb(shell::border()))
                     .child(
@@ -3910,7 +3983,7 @@ impl Prototype {
                         "删除".to_owned(),
                         RowActionKind::FilesDelete(entry.path.clone()),
                     )),
-            );
+            ));
         }
 
         let mut selected_panel = div().w_full().flex().flex_col().gap_2();
@@ -4122,7 +4195,14 @@ impl Prototype {
                     .map(|message| div().text_sm().child(message.clone())),
             )
             .when(self.files_loading, |page| {
-                page.child(div().text_sm().child("正在读取目录…"))
+                page.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(motion::skeleton(420., 14.))
+                        .child(motion::skeleton(260., 14.)),
+                )
             })
             .child(rows)
             .when(self.files_selected.is_some(), |page| {
@@ -4396,12 +4476,10 @@ impl Prototype {
 
         let mut rows = div().w_full().flex().flex_col().gap_2();
         if self.storage_disks.is_empty() && !self.storage_loading {
-            rows = rows.child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(shell::muted()))
-                    .child("未读取到块设备，或没有可展示的物理磁盘。"),
-            );
+            rows = rows.child(shell::empty_state(
+                "未读取到块设备",
+                "检查权限或连接磁盘后刷新；SMART 需要特权助手可用。",
+            ));
         }
         for (index, disk) in self.storage_disks.iter().enumerate() {
             let mut card = div()
@@ -4430,12 +4508,12 @@ impl Prototype {
                                     disk.model.clone().unwrap_or_else(|| "未知型号".to_owned())
                                 )),
                         )
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(rgb(shell::muted()))
-                                .child(Self::format_size(disk.size_bytes)),
-                        )
+                        .child(div().text_sm().text_color(rgb(shell::muted())).child(
+                            motion::animated_bytes(
+                                &format!("disk-size-{}", disk.name),
+                                disk.size_bytes,
+                            ),
+                        ))
                         .child(div().text_sm().text_color(rgb(shell::muted())).child(
                             if disk.rotational {
                                 "机械硬盘"
@@ -4548,7 +4626,11 @@ impl Prototype {
                 }
                 card = card.child(row);
             }
-            rows = rows.child(card);
+            rows = rows.child(motion::card_in(
+                format!("disk-{}", disk.name),
+                index,
+                card.hover(|style| style.shadow_md()),
+            ));
         }
 
         let smart_panel = self.storage_smart.as_ref().map(|health| {
@@ -4755,7 +4837,14 @@ impl Prototype {
                     .child(error.clone())
             }))
             .when(self.storage_loading, |page| {
-                page.child(div().text_sm().child("正在读取存储信息…"))
+                page.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(motion::skeleton(420., 14.))
+                        .child(motion::skeleton(260., 14.)),
+                )
             })
             .children(smart_panel)
             .children(capacity_panel)
@@ -4817,8 +4906,20 @@ impl Prototype {
             level,
             message,
         };
-        self.notifications.insert(0, notice);
+        self.notifications.insert(0, notice.clone());
         self.notifications.truncate(50);
+        self.toast = Some(notice.clone());
+        let toast_at = notice.at;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(3)).await;
+            let _ = this.update(cx, |view, cx| {
+                if view.toast.as_ref().map(|toast| toast.at) == Some(toast_at) {
+                    view.toast = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
         if !self.notifications_open {
             self.unread_notices = self.unread_notices.saturating_add(1).min(99);
         }
@@ -5484,7 +5585,8 @@ impl Prototype {
                         RowActionKind::SharesAskDelete(share.name.clone()),
                     ));
             }
-            share_rows = share_rows.child(row);
+            share_rows =
+                share_rows.child(motion::card_in(format!("share-{}", share.name), index, row));
         }
 
         let mut user_rows = div().w_full().flex().flex_col().gap_2();
@@ -5904,7 +6006,14 @@ impl Prototype {
                     .child(error.clone())
             }))
             .when(self.shares_loading, |page| {
-                page.child(div().text_sm().child("正在读取共享配置…"))
+                page.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(motion::skeleton(420., 14.))
+                        .child(motion::skeleton(260., 14.)),
+                )
             })
             .child(shell::section_title("Samba 共享"))
             .child(share_rows)
@@ -6006,7 +6115,7 @@ impl Prototype {
                         ),
                     ));
             }
-            for interface in &overview.interfaces {
+            for (index, interface) in overview.interfaces.iter().enumerate() {
                 let addresses: Vec<String> = overview
                     .addresses
                     .iter()
@@ -6112,7 +6221,11 @@ impl Prototype {
                     }
                     card = card.child(address_block);
                 }
-                interfaces = interfaces.child(card);
+                interfaces = interfaces.child(motion::card_in(
+                    format!("network-{}", interface.name),
+                    index,
+                    card.hover(|style| style.shadow_md()),
+                ));
             }
         }
 
@@ -6234,7 +6347,14 @@ impl Prototype {
                     .child(error.clone())
             }))
             .when(self.network_loading, |page| {
-                page.child(div().text_sm().child("正在读取网络信息…"))
+                page.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(motion::skeleton(420., 14.))
+                        .child(motion::skeleton(260., 14.)),
+                )
             })
             .child(shell::section_title("网卡"))
             .child(interfaces)
@@ -6244,14 +6364,38 @@ impl Prototype {
                 Some(overview) => div()
                     .text_sm()
                     .text_color(rgb(shell::muted()))
-                    .child(format!(
-                        "TCP 监听 {} · 已建立 {} · 总连接 {} / UDP 绑定 {} · 总条目 {}",
-                        overview.connections.tcp_listen,
-                        overview.connections.tcp_established,
-                        overview.connections.tcp_total,
-                        overview.connections.udp_bound,
-                        overview.connections.udp_total
-                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child("TCP 监听")
+                            .child(motion::animated_number(
+                                "tcp_listen",
+                                u64::from(overview.connections.tcp_listen),
+                            ))
+                            .child("· 已建立")
+                            .child(motion::animated_number(
+                                "tcp_established",
+                                u64::from(overview.connections.tcp_established),
+                            ))
+                            .child("· 总连接")
+                            .child(motion::animated_number(
+                                "tcp_total",
+                                u64::from(overview.connections.tcp_total),
+                            ))
+                            .child("/ UDP 绑定")
+                            .child(motion::animated_number(
+                                "udp_bound",
+                                u64::from(overview.connections.udp_bound),
+                            ))
+                            .child("· 总条目")
+                            .child(motion::animated_number(
+                                "udp_total",
+                                u64::from(overview.connections.udp_total),
+                            )),
+                    )
                     .into_any_element(),
                 None => div()
                     .text_sm()
@@ -6768,7 +6912,7 @@ impl Prototype {
             );
         }
         if self.candidate_loading {
-            panel = panel.child(div().text_sm().child("正在处理候选配置…"));
+            panel = panel.child(motion::working("正在处理候选配置…"));
         }
         if let Some(preview) = &self.candidate_preview {
             let mut card = div()

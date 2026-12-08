@@ -20,10 +20,18 @@ pub(crate) enum Icon {
     Audit,
 }
 
-pub(crate) fn nav_icon(icon: Icon, color: u32) -> impl IntoElement {
+pub(crate) fn nav_icon(icon: Icon, color: u32, scale: f32) -> impl IntoElement {
     div().w(px(18.)).h(px(18.)).flex_none().child(
         canvas(
-            move |bounds, _, _| build(icon, bounds),
+            move |bounds, _, _| {
+                let size = f32::from(bounds.size.width.min(bounds.size.height));
+                let inset = (size - size * scale) / 2.0;
+                let grown = Bounds {
+                    origin: point(bounds.origin.x + px(inset), bounds.origin.y + px(inset)),
+                    size: gpui::size(px(size * scale), px(size * scale)),
+                };
+                build(icon, grown)
+            },
             move |_, path, window: &mut Window, _| {
                 if let Some(path) = path {
                     window.paint_path(path, rgb(color));

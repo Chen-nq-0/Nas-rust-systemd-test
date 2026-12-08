@@ -5,13 +5,8 @@ use std::collections::VecDeque;
 use gpui::{Div, div, prelude::*, px, rgb};
 use nas_protocol::{KeyServiceState, SystemMetricsResponse};
 
-use crate::{platform, shell};
+use crate::{motion, platform, shell};
 
-const ACCENT: u32 = 0x265bbc;
-const RAM_ACCENT: u32 = 0x17675e;
-const POSITIVE: u32 = 0x216047;
-const WARNING: u32 = 0x8d3b29;
-const CHART_BACKGROUND: u32 = 0xeaf0f9;
 const HISTORY_LIMIT: usize = 30;
 
 #[derive(Default)]
@@ -55,7 +50,10 @@ pub(crate) fn panels(
         cpu,
         format!("{} 个逻辑核心", metrics.cpu_cores),
     )
-    .child(trend(history.0.iter().map(|sample| sample.1), ACCENT));
+    .child(trend(
+        history.0.iter().map(|sample| sample.1),
+        shell::accent(),
+    ));
     let memory_panel = value_panel(
         "内存 (RAM)",
         format!("{memory:.1}%"),
@@ -67,7 +65,7 @@ pub(crate) fn panels(
     )
     .child(trend(
         history.0.iter().map(|sample| Some(sample.2)),
-        RAM_ACCENT,
+        shell::success(),
     ));
     let mut host = panel("主机信息")
         .child(reading("主机名", metrics.host_name.clone()))
@@ -226,14 +224,23 @@ fn muted(text: impl Into<gpui::SharedString>) -> Div {
 fn trend(values: impl Iterator<Item = Option<f64>>, accent: u32) -> Div {
     let mut count = 0;
     let bars = values
-        .map(|value| {
+        .enumerate()
+        .map(|(index, value)| {
             if value.is_some() {
                 count += 1;
             }
-            div().flex_1().min_w(px(0.)).when_some(value, |bar, value| {
-                bar.h(px((value.clamp(0.0, 100.0) * 0.45) as f32 + 1.0))
-                    .bg(rgb(accent))
-            })
+            match value {
+                Some(value) => {
+                    let height = (value.clamp(0.0, 100.0) * 0.45) as f32 + 1.0;
+                    let bar = div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .rounded_t(px(2.))
+                        .bg(rgb(accent));
+                    motion::grow_bar(index, height, bar)
+                }
+                None => div().flex_1().min_w(px(0.)).into_any_element(),
+            }
         })
         .collect::<Vec<_>>();
     div()
@@ -244,7 +251,7 @@ fn trend(values: impl Iterator<Item = Option<f64>>, accent: u32) -> Div {
             div()
                 .w_full()
                 .h(px(56.))
-                .bg(rgb(CHART_BACKGROUND))
+                .bg(rgb(shell::subtle()))
                 .px(px(6.))
                 .pb(px(5.))
                 .flex()
@@ -265,9 +272,9 @@ fn service_status(state: &KeyServiceState) -> (String, u32) {
             active_state,
             sub_state,
         } => match active_state.as_str() {
-            "active" => ("运行中".to_owned(), POSITIVE),
+            "active" => ("运行中".to_owned(), shell::success()),
             "inactive" => ("已停止".to_owned(), shell::muted()),
-            "failed" => ("失败".to_owned(), WARNING),
+            "failed" => ("失败".to_owned(), shell::danger()),
             _ => (format!("{active_state} · {sub_state}"), shell::muted()),
         },
         KeyServiceState::NotFound => ("未安装".to_owned(), shell::muted()),
