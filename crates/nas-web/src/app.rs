@@ -336,6 +336,8 @@ struct Prototype {
     shares_note: Option<String>,
     share_read_only: bool,
     pending_share_create: Option<ShareSpec>,
+    /// 创建共享表单是否展开（默认收起，点「新建共享」才展开）。
+    share_form_open: bool,
     pending_share_delete: Option<String>,
     shares_revision: String,
     shares_pending: bool,
@@ -698,6 +700,7 @@ impl Prototype {
             shares_note: None,
             share_read_only: true,
             pending_share_create: None,
+            share_form_open: false,
             pending_share_delete: None,
             shares_revision: String::new(),
             shares_pending: false,
@@ -3556,7 +3559,10 @@ fn nav_control(
     compact: bool,
     hovered: bool,
 ) -> gpui::Stateful<gpui::Div> {
-    div()
+    let p = theme::v3();
+    // 选中项：半透明青底 + 左侧发光竖条 + 青色文字。
+    // 高饱和实心青留给主按钮，避免与按钮抢焦点。
+    let mut item = div()
         .id(id)
         .relative()
         .flex()
@@ -3564,33 +3570,54 @@ fn nav_control(
         .gap_2()
         .when(!compact, |item| item.w_full())
         .min_w(px(48.))
-        .min_h(px(44.))
+        .min_h(px(40.))
         .px(px(12.))
-        .rounded(px(10.))
+        .rounded(px(theme::V3_RADIUS_MD))
         .bg(if current {
-            rgba(0x00000000)
+            rgba(0x22d3ee1a)
         } else {
-            rgb(shell::sidebar())
+            rgba(0x00000000)
         })
-        .text_color(rgb(if current { 0xffffff } else { shell::text() }))
+        .text_color(rgb(if current { theme::NEON_CYAN } else { p.t2 }))
         .cursor_pointer()
         .when(!current, |item| {
-            item.hover(|style| style.bg(rgb(shell::subtle())))
+            item.hover(|mut style| {
+                style.background = Some(neon::row_hover_bg().into());
+                style
+            })
         })
         .child(icons::nav_icon(
             icon,
-            if current { 0xffffff } else { shell::muted() },
+            if current { theme::NEON_CYAN } else { p.t3 },
             if hovered { 1.06 } else { 1.0 },
         ))
-        .child(div().text_size(px(13.)).child(label))
-        .child(
-            canvas(
-                |_, _, _| (),
-                move |bounds, (), _, _| platform::position_row_action(id, bounds),
-            )
-            .absolute()
-            .inset_0(),
+        .child(div().text_size(px(theme::V3_FS_13)).child(label));
+    if current {
+        // 左侧发光竖条：3px 宽 + 青色发光。
+        item = item.child(
+            div()
+                .absolute()
+                .left(px(0.))
+                .top(px(8.))
+                .bottom(px(8.))
+                .w(px(3.))
+                .rounded(px(2.))
+                .bg(rgb(theme::NEON_CYAN))
+                .shadow(vec![
+                    gpui::BoxShadow::new(px(0.), px(0.), rgba(0xaa22d3ee).into())
+                        .blur_radius(px(8.))
+                        .spread_radius(px(0.)),
+                ]),
+        );
+    }
+    item.child(
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), _, _| platform::position_row_action(id, bounds),
         )
+        .absolute()
+        .inset_0(),
+    )
 }
 
 /// v3 字段标签：小号、次级色、中等字重。
@@ -3818,13 +3845,18 @@ impl Render for Prototype {
                             0.78,
                         )),
                     )
-                    .when(self.is_admin(), |row| {
-                        row.child(primary_button(
-                            "shares-create-ask".to_owned(),
-                            "新建共享".to_owned(),
-                            RowActionKind::SharesAskCreate,
-                        ))
-                    })
+                    // 同一时刻只显示一个「新建共享」：
+                    // 空状态已带按钮时，右上角不再重复；表单展开后也不再显示。
+                    .when(
+                        self.is_admin() && !self.share_form_open && !self.shares.is_empty(),
+                        |row| {
+                            row.child(primary_button(
+                                "shares-create-ask".to_owned(),
+                                "新建共享".to_owned(),
+                                RowActionKind::SharesAskCreate,
+                            ))
+                        },
+                    )
                     .into_any_element(),
             ),
             _ => None,
@@ -5580,6 +5612,13 @@ impl Prototype {
     }
 
     fn shares_ask_create(&mut self, cx: &mut Context<Self>) {
+        // 表单还没展开时，第一次点「新建共享」只负责展开表单，
+        // 不立即校验（字段此时必然为空，报错反而干扰）。
+        if !self.share_form_open {
+            self.share_form_open = true;
+            cx.notify();
+            return;
+        }
         let spec = ShareSpec {
             name: self.share_name_field.read(cx).text().trim().to_owned(),
             path: self.share_path_field.read(cx).text().trim().to_owned(),
@@ -5631,6 +5670,8 @@ impl Prototype {
 
     fn shares_cancel_create(&mut self, cx: &mut Context<Self>) {
         self.pending_share_create = None;
+        // 取消即收起表单，回到空状态或表格。
+        self.share_form_open = false;
         self.share_note("已取消创建共享。".to_owned(), cx);
     }
 
@@ -6161,7 +6202,8 @@ impl Prototype {
         );
 
         let mut share_rows = div().w_full().flex().flex_col().gap_2();
-        if self.shares.is_empty() && !self.shares_loading {
+        // 空状态与创建表单互斥：表单展开时不显示空状态。
+        if self.shares.is_empty() && !self.shares_loading && !self.share_form_open {
             // 空状态：图标 + 标题 + 说明 + 主按钮（不是「暂无数据」一句话）。
             let action = admin.then(|| {
                 primary_button(
@@ -6307,32 +6349,161 @@ impl Prototype {
             user_rows = user_rows.child(row);
         }
 
+        // 创建表单：默认收起，点「新建共享」才展开（与空状态互斥）。
         let mut share_form = div().w_full().flex().flex_col().gap_2();
-        if admin {
-            share_form = share_form
-                .child(div().text_size(px(13.)).child("新建共享"))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
-                        .child(self.share_name_field.clone())
-                        .child(self.share_path_field.clone())
-                        .child(row_button(
-                            "shares-readonly".to_owned(),
-                            format!("只读：{}", if self.share_read_only { "是" } else { "否" }),
-                            RowActionKind::SharesToggleReadOnly,
-                        ))
-                        .child(primary_button(
-                            "shares-create-ask".to_owned(),
-                            "准备创建".to_owned(),
-                            RowActionKind::SharesAskCreate,
-                        )),
-                )
-                .child(div().text_sm().text_color(rgb(shell::muted())).child(
-                    "共享路径必须位于 /data/files 或 /data/shares 之下；创建前会二次确认。",
-                ));
+        if admin && self.share_form_open {
+            let p = theme::v3();
+            share_form = share_form.child(
+                neon::panel()
+                    .flex()
+                    .flex_col()
+                    .gap(px(theme::V3_SPACE_4))
+                    .p(px(theme::V3_SPACE_5))
+                    .child(
+                        div().flex().items_center().gap_2().child(
+                            div()
+                                .text_size(px(theme::V3_FS_17))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(rgb(p.t1))
+                                .child("新建共享"),
+                        ),
+                    )
+                    // 字段：限宽 520，避免光标走太远。
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .max_w(px(520.))
+                            .child(
+                                div()
+                                    .text_size(px(theme::V3_FS_12))
+                                    .text_color(rgb(p.t2))
+                                    .child("名称"),
+                            )
+                            .child(self.share_name_field.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .max_w(px(520.))
+                            .child(
+                                div()
+                                    .text_size(px(theme::V3_FS_12))
+                                    .text_color(rgb(p.t2))
+                                    .child("路径"),
+                            )
+                            .child(self.share_path_field.clone())
+                            // 约束提示紧贴路径输入框下方（即时可见）。
+                            .child(
+                                div()
+                                    .text_size(px(theme::V3_FS_11))
+                                    .text_color(rgb(p.t3))
+                                    .child("必须位于 /data/files 或 /data/shares 之下"),
+                            ),
+                    )
+                    // 访问组：从底部独立区块移入表单，与说明文案一致。
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .max_w(px(520.))
+                            .child(
+                                div()
+                                    .text_size(px(theme::V3_FS_12))
+                                    .text_color(rgb(p.t2))
+                                    .child("访问组（可选，留空表示所有 SMB 用户）"),
+                            )
+                            .child(self.group_field.clone()),
+                    )
+                    // 只读开关：做成可点击胶囊，独立成行，不与提交按钮挤一起。
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .text_size(px(theme::V3_FS_12))
+                                    .text_color(rgb(p.t2))
+                                    .child("访问方式"),
+                            )
+                            .child(
+                                div()
+                                    .id("shares-readonly")
+                                    .relative()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .px(px(10.))
+                                    .py(px(5.))
+                                    .rounded(px(999.))
+                                    .bg(if self.share_read_only {
+                                        rgba(0xfbbf2424)
+                                    } else {
+                                        rgba(0x34d39924)
+                                    })
+                                    .border_1()
+                                    .border_color(if self.share_read_only {
+                                        rgba(theme::NEON_AMBER).opacity(0.45)
+                                    } else {
+                                        rgba(theme::NEON_GREEN).opacity(0.45)
+                                    })
+                                    .cursor_pointer()
+                                    .text_size(px(theme::V3_FS_12))
+                                    .text_color(rgb(if self.share_read_only {
+                                        theme::NEON_AMBER
+                                    } else {
+                                        theme::NEON_GREEN
+                                    }))
+                                    .child(if self.share_read_only {
+                                        "只读"
+                                    } else {
+                                        "读写"
+                                    })
+                                    .on_click(|_, _, _| {
+                                        let _ = platform::events_sender().try_send(
+                                            PlatformEvent::RowAction(
+                                                RowActionKind::SharesToggleReadOnly,
+                                            ),
+                                        );
+                                    })
+                                    .child(
+                                        canvas(
+                                            |_, _, _| (),
+                                            |bounds, (), _, _| {
+                                                platform::position_row_action(
+                                                    "shares-readonly",
+                                                    bounds,
+                                                );
+                                            },
+                                        )
+                                        .absolute()
+                                        .inset_0(),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(primary_button(
+                                "shares-create-ask".to_owned(),
+                                "创建共享".to_owned(),
+                                RowActionKind::SharesAskCreate,
+                            ))
+                            .child(row_button(
+                                "shares-create-cancel".to_owned(),
+                                "取消".to_owned(),
+                                RowActionKind::SharesCancelCreate,
+                            )),
+                    ),
+            );
         }
         if let Some(spec) = &self.pending_share_create {
             share_form = share_form.child(
@@ -6618,7 +6789,8 @@ impl Prototype {
                     .text_color(rgb(p.t2))
                     .child(SHARES_DESCRIPTION),
             )
-            // Samba 状态用胶囊表达，与其它页状态一致。
+            // 状态提示只保留这一处（中文、带信息量）：
+            // 「● Samba 运行中 · 已加载 N 个共享」
             .child(
                 div()
                     .flex()
@@ -6627,14 +6799,19 @@ impl Prototype {
                     .gap_2()
                     .child(neon::status_pill(
                         match &self.samba_status {
+                            Some(status) if status.installed && status.active_state == "active" => {
+                                format!("Samba 运行中 · 已加载 {} 个共享", self.shares.len())
+                            }
                             Some(status) if status.installed => {
-                                format!("Samba {}", status.active_state)
+                                format!("Samba {} · 共享无法访问", status.active_state)
                             }
                             Some(_) => "Samba 未安装".to_owned(),
                             None => "Samba 状态未知".to_owned(),
                         },
                         match &self.samba_status {
-                            Some(status) if status.installed => neon::Tone::Green,
+                            Some(status) if status.installed && status.active_state == "active" => {
+                                neon::Tone::Green
+                            }
                             Some(_) => neon::Tone::Amber,
                             None => neon::Tone::Muted,
                         },
@@ -6684,6 +6861,8 @@ impl Prototype {
             .child(share_rows)
             .child(share_form)
             .child(share_admin)
+            // 共享组管理（创建/删除组）——与表单里的「访问组」字段是两件事：
+            // 表单字段用于给共享授权，这里管理组本身。
             .child(group_section)
             .child(shell::section_title("Linux 用户与 SMB 密码"))
             .child(user_rows)

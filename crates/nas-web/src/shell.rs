@@ -4,6 +4,7 @@ use gpui::{Div, Font, FontFallbacks, FontWeight, Window, div, prelude::*, px, rg
 
 use crate::{neon, platform::ServerStatus, theme};
 
+#[allow(dead_code)]
 pub(super) fn sidebar() -> u32 {
     theme::v3().surface
 }

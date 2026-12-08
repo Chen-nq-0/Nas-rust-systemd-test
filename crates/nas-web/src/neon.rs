@@ -435,7 +435,8 @@ pub(crate) fn empty_state(
         .flex_col()
         .items_center()
         .gap_3()
-        .py(px(48.))
+        // 高度收到 200–220px：py 32 + 图标 64 + 三行文字。
+        .py(px(32.))
         .px(px(theme::V3_SPACE_6))
         .rounded(px(theme::V3_RADIUS_XL))
         .bg(rgb(p.surface))
@@ -443,9 +444,9 @@ pub(crate) fn empty_state(
         .border_color(rgb(p.hair))
         .child(
             div()
-                .w(px(48.))
-                .h(px(48.))
-                .rounded(px(24.))
+                .w(px(64.))
+                .h(px(64.))
+                .rounded(px(32.))
                 .flex()
                 .items_center()
                 .justify_center()
