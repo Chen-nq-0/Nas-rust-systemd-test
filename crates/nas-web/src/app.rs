@@ -320,11 +320,14 @@ struct Prototype {
     storage_loading: bool,
     storage_error: Option<String>,
     storage_note: Option<String>,
-    storage_smart: Option<SmartHealth>,
+    /// 按设备名缓存的 SMART 结果，允许每块磁盘各自展示健康状态。
+    storage_smart: std::collections::HashMap<String, SmartHealth>,
     storage_smart_loading: Option<String>,
     storage_mount: Option<MountDraft>,
     storage_unmount: Option<String>,
     storage_capacity: Option<Vec<MountCapacity>>,
+    /// 交换空间（总量, 已用），来自同一次 metrics 查询。
+    storage_swap: Option<(u64, u64)>,
     shares: Vec<ShareSpec>,
     linux_users: Vec<LinuxUserStatus>,
     samba_status: Option<SambaStatusInfo>,
@@ -678,11 +681,12 @@ impl Prototype {
             storage_loading: false,
             storage_error: None,
             storage_note: None,
-            storage_smart: None,
+            storage_smart: std::collections::HashMap::new(),
             storage_smart_loading: None,
             storage_mount: None,
             storage_unmount: None,
             storage_capacity: None,
+            storage_swap: None,
             mount_filesystem: MOUNT_FILESYSTEMS[0],
             mount_device_field,
             mount_name_field,
@@ -4515,11 +4519,44 @@ impl Prototype {
                         view.storage_error = Some(message);
                     }
                 }
-                view.storage_capacity = capacity.ok().and_then(|metrics| metrics.mounts);
+                view.storage_capacity = capacity
+                    .as_ref()
+                    .ok()
+                    .and_then(|metrics| metrics.mounts.clone());
+                view.storage_swap = capacity.ok().and_then(|metrics| {
+                    (metrics.swap_total_bytes > 0)
+                        .then_some((metrics.swap_total_bytes, metrics.swap_used_bytes))
+                });
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// 该磁盘上已挂载分区里最大的使用率（0–100）。
+    ///
+    /// 通过 `MountCapacity.source`（分区设备名，如 `/dev/sda2` 或 `sda2`）
+    /// 与该盘的分区名匹配；无匹配返回 `None`，调用方据此不显示进度条。
+    fn disk_usage_percent(&self, disk: &DiskInfo) -> Option<f64> {
+        let mounts = self.storage_capacity.as_ref()?;
+        let mut best: Option<f64> = None;
+        for part in &disk.partitions {
+            let Some(percent) = mounts
+                .iter()
+                .filter(|m| {
+                    m.source == part.name
+                        || m.source == format!("/dev/{}", part.name)
+                        || m.mount_point == part.mount_point.clone().unwrap_or_default()
+                })
+                .filter(|m| m.total_bytes > 0)
+                .map(|m| m.used_bytes as f64 * 100.0 / m.total_bytes as f64)
+                .reduce(f64::max)
+            else {
+                continue;
+            };
+            best = Some(best.map_or(percent, |b: f64| b.max(percent)));
+        }
+        best
     }
 
     fn storage_query_smart(&mut self, device: String, cx: &mut Context<Self>) {
@@ -4536,7 +4573,7 @@ impl Prototype {
                 match result {
                     Ok(health) => {
                         platform::announce(&format!("已读取 {} 的健康信息", health.device));
-                        view.storage_smart = Some(health);
+                        view.storage_smart.insert(health.device.clone(), health);
                     }
                     Err(error) => view.storage_error = Some(format!("SMART 查询失败。{error}")),
                 }
@@ -4841,18 +4878,99 @@ impl Prototype {
                         ))
                         .when(
                             self.storage_smart_loading.as_deref() == Some(disk.name.as_str()),
-                            |row| row.child(div().text_sm().child("查询中…")),
+                            |row| {
+                                row.child(
+                                    div()
+                                        .text_size(px(theme::V3_FS_12))
+                                        .text_color(rgb(p.t3))
+                                        .child("查询中…"),
+                                )
+                            },
                         ),
                 )
                 .child(
+                    // 序列号用等宽风格的小字，视觉上更像硬件标识。
                     div()
-                        .text_sm()
-                        .text_color(rgb(shell::muted()))
+                        .text_size(px(theme::V3_FS_12))
+                        .text_color(rgb(p.t3))
                         .child(format!(
                             "序列号 {}",
                             disk.serial.clone().unwrap_or_else(|| "未知".to_owned())
                         )),
-                );
+                )
+                // 内嵌 SMART 健康（有缓存才显示；未查询时只留按钮）。
+                .when_some(self.storage_smart.get(&disk.name), |card, health| {
+                    let (verdict, tone) = match health.passed {
+                        Some(true) => ("SMART 通过".to_owned(), neon::Tone::Green),
+                        Some(false) => ("SMART 异常".to_owned(), neon::Tone::Red),
+                        None => (
+                            health
+                                .message
+                                .clone()
+                                .unwrap_or_else(|| "SMART 结论未知".to_owned()),
+                            neon::Tone::Muted,
+                        ),
+                    };
+                    let details = [
+                        health
+                            .temperature_celsius
+                            .map(|v| format!("温度 {v:.0} °C")),
+                        health.power_on_hours.map(|v| format!("通电 {v} 小时")),
+                        health
+                            .reallocated_sectors
+                            .map(|v| format!("重映射扇区 {v}")),
+                        health.percentage_used.map(|v| format!("寿命已用 {v:.0}%")),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                    card.child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(neon::pill(verdict, tone))
+                            .when(!details.is_empty(), |row| {
+                                row.child(
+                                    div()
+                                        .text_size(px(theme::V3_FS_12))
+                                        .text_color(rgb(p.t2))
+                                        .child(details),
+                                )
+                            }),
+                    )
+                })
+                // 使用率进度条：取该盘已挂载分区里最大的占用率。
+                .when_some(self.disk_usage_percent(disk), |card, percent| {
+                    card.child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_size(px(theme::V3_FS_12))
+                                            .text_color(rgb(p.t3))
+                                            .child("使用率"),
+                                    )
+                                    .child(neon::pill(
+                                        format!("{percent:.0}%"),
+                                        neon::capacity_tone(percent),
+                                    )),
+                            )
+                            .child(neon::capacity_bar(percent, neon::capacity_tone(percent))),
+                    )
+                });
             if disk.partitions.is_empty() {
                 card = card.child(
                     div()
@@ -4941,43 +5059,19 @@ impl Prototype {
             ));
         }
 
-        let smart_panel = self.storage_smart.as_ref().map(|health| {
-            let verdict = match health.passed {
-                Some(true) => "SMART 自检通过".to_owned(),
-                Some(false) => "SMART 报告异常".to_owned(),
-                None => health
-                    .message
-                    .clone()
-                    .unwrap_or_else(|| "无法读取 SMART 结论".to_owned()),
+        // 交换空间面板：真实 swap 总量/已用（本机为 zram0 8G + swapfile 16G）。
+        let swap_panel = self.storage_swap.map(|(total, used)| {
+            let percent = if total == 0 {
+                0.0
+            } else {
+                used as f64 * 100.0 / total as f64
             };
-            let details = [
-                health
-                    .temperature_celsius
-                    .map(|value| format!("温度 {value:.0} °C")),
-                health
-                    .power_on_hours
-                    .map(|value| format!("通电 {value} 小时")),
-                health
-                    .reallocated_sectors
-                    .map(|value| format!("重映射扇区 {value}")),
-                health
-                    .percentage_used
-                    .map(|value| format!("寿命已用 {value:.0}%")),
-            ]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(" · ");
-            let tone = match health.passed {
-                Some(true) => neon::Tone::Green,
-                Some(false) => neon::Tone::Red,
-                None => neon::Tone::Muted,
-            };
+            let tone = neon::capacity_tone(percent);
             neon::panel()
                 .flex()
                 .flex_col()
-                .gap_2()
-                .p(px(theme::V3_SPACE_4))
+                .gap_3()
+                .p(px(theme::V3_SPACE_5))
                 .child(
                     div()
                         .flex()
@@ -4986,22 +5080,28 @@ impl Prototype {
                         .gap_2()
                         .child(
                             div()
-                                .text_size(px(theme::V3_FS_13))
-                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_size(px(theme::V3_FS_17))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(rgb(p.t1))
-                                .child(health.device.clone()),
+                                .child("交换空间"),
                         )
-                        .child(neon::pill(verdict.clone(), tone)),
+                        .child(neon::pill(format!("{percent:.0}%"), tone)),
                 )
-                .when(!details.is_empty(), |panel| {
-                    panel.child(
-                        div()
-                            .text_size(px(theme::V3_FS_12))
-                            .text_color(rgb(p.t2))
-                            .child(details),
-                    )
-                })
+                .child(neon::capacity_bar(percent, tone))
+                .child(
+                    div()
+                        .text_size(px(theme::V3_FS_12))
+                        .text_color(rgb(p.t2))
+                        .child(format!(
+                            "已用 {} / {} · 剩余 {}",
+                            Self::format_size(used),
+                            Self::format_size(total),
+                            Self::format_size(total.saturating_sub(used))
+                        )),
+                )
         });
+
+        // SMART 已内嵌到各磁盘卡片，不再单独渲染面板。
 
         let capacity_panel = self.storage_capacity.as_ref().map(|mounts| {
             let mut panel = neon::panel()
@@ -5195,8 +5295,8 @@ impl Prototype {
                         .child(motion::skeleton(260., 14.)),
                 )
             })
-            .children(smart_panel)
             .children(capacity_panel)
+            .children(swap_panel)
             .child(rows)
             .children(
                 (admin || self.storage_mount.is_some() || self.storage_unmount.is_some())
