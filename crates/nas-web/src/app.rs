@@ -1009,11 +1009,11 @@ impl Prototype {
                 return;
             }
             AuthState::SignedIn(user) => {
-                sync_accessible_page(self.route, false);
+                sync_accessible_page(self.route, false, true);
                 platform::hide_input_outline();
                 platform::set_auth_status(&format!("已登录：{}", user.username));
             }
-            AuthState::Fixture => sync_accessible_page(self.route, true),
+            AuthState::Fixture => sync_accessible_page(self.route, true, true),
         }
         let status = match &self.server {
             ServerStatus::Ready(health) => format!("服务就绪，版本 {}", health.version),
@@ -3543,7 +3543,9 @@ fn job_state_label(state: JobState) -> &'static str {
     }
 }
 
-fn sync_accessible_page(route: Route, fixture: bool) {
+/// 同步无障碍页面信息。`announce` 为 false 时只更新页面结构，不播报路由，
+/// 用于启动时尚未确定登录状态、或登录页等不应宣称“已进入某页”的场景。
+fn sync_accessible_page(route: Route, fixture: bool, announce: bool) {
     let has_text_field =
         (fixture && route == Route::Overview) || matches!(route, Route::Account | Route::Users);
     if let Err(error) = platform::set_accessible_page(
@@ -3555,7 +3557,9 @@ fn sync_accessible_page(route: Route, fixture: bool) {
     ) {
         platform::log_error(&format!("无法同步无障碍页面：{error:?}"));
     }
-    platform::announce(&format!("已进入{}页", route.title()));
+    if announce {
+        platform::announce(&format!("已进入{}页", route.title()));
+    }
 }
 
 #[wasm_bindgen(start)]
@@ -3748,7 +3752,8 @@ pub fn start() {
                 ) {
                     platform::log_error(&format!("无法安装无障碍控件：{error:?}"));
                 }
-                sync_accessible_page(route, false);
+                // 启动时登录状态未知：只建立页面结构，不播报“已进入某页”。
+                sync_accessible_page(route, false, false);
                 platform::set_connection_status(ServerStatus::Checking.label());
             }
             Err(error) => platform::show_startup_error(
