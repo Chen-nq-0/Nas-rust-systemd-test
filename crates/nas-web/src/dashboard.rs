@@ -189,9 +189,9 @@ fn panel(title: &'static str) -> Div {
         .flex_col()
         .gap_3()
         .p(px(16.))
-        .bg(rgb(shell::PANEL))
+        .bg(rgb(shell::panel()))
         .border_1()
-        .border_color(rgb(shell::BORDER))
+        .border_color(rgb(shell::border()))
         .rounded_md()
         .child(div().text_size(px(16.)).child(title))
 }
@@ -219,7 +219,7 @@ fn muted(text: impl Into<gpui::SharedString>) -> Div {
     div()
         .min_w(px(0.))
         .text_size(px(13.))
-        .text_color(rgb(shell::MUTED))
+        .text_color(rgb(shell::muted()))
         .child(text.into())
 }
 
@@ -266,12 +266,12 @@ fn service_status(state: &KeyServiceState) -> (String, u32) {
             sub_state,
         } => match active_state.as_str() {
             "active" => ("运行中".to_owned(), POSITIVE),
-            "inactive" => ("已停止".to_owned(), shell::MUTED),
+            "inactive" => ("已停止".to_owned(), shell::muted()),
             "failed" => ("失败".to_owned(), WARNING),
-            _ => (format!("{active_state} · {sub_state}"), shell::MUTED),
+            _ => (format!("{active_state} · {sub_state}"), shell::muted()),
         },
-        KeyServiceState::NotFound => ("未安装".to_owned(), shell::MUTED),
-        KeyServiceState::Unavailable => ("暂不可查询".to_owned(), shell::MUTED),
+        KeyServiceState::NotFound => ("未安装".to_owned(), shell::muted()),
+        KeyServiceState::Unavailable => ("暂不可查询".to_owned(), shell::muted()),
     }
 }
 

@@ -1,8 +1,8 @@
 use std::borrow::Cow;
 
 use gpui::{
-    App, ClickEvent, Context, Entity, Focusable, KeyBinding, Render, Window, WindowOptions, canvas,
-    div, prelude::*, px, rgb,
+    Animation, AnimationExt, App, ClickEvent, Context, Entity, Focusable, KeyBinding, Render,
+    Window, WindowOptions, canvas, div, prelude::*, px, rgb,
 };
 use wasm_bindgen::prelude::wasm_bindgen;
 
@@ -12,7 +12,7 @@ use nas_protocol::{
     NetworkCandidatePreviewResponse, NetworkCandidateSpec, NetworkConfigApplyResponse,
     NetworkOverviewResponse, NetworkServiceState, NetworkServicesResponse, NetworkdConfigsResponse,
     PreviewKind, PreviewResponse, SambaStatusInfo, SessionInfo, SetShareAclRequest, ShareSpec,
-    SmartHealth, SystemMetricsResponse, TrashEntry, UserRole, UserSummary,
+    SmartHealth, SystemLogsResponse, SystemMetricsResponse, TrashEntry, UserRole, UserSummary,
 };
 
 use crate::dashboard::{self, MetricHistory};
@@ -21,10 +21,11 @@ use crate::input::{
     SelectAll, Submit, TEXT_FIELD_CONTEXT, TextField,
 };
 use crate::platform::{
-    self, AuthProbe, PlatformEvent, RowActionKind, SelectedFile, ServerStatus, files_api,
+    self, AuthProbe, PlatformEvent, RowActionKind, SelectedFile, ServerStatus, files_api, logs_api,
     network_api, shares_api, storage_api,
 };
 use crate::shell;
+use crate::theme;
 
 const OVERVIEW_DESCRIPTION: &str = "中文渲染验证：你好，世界。文件、存储、共享、网络。";
 const FILES_DESCRIPTION: &str = "选择或拖放一个文件，再上传到同源测试服务。上限 1 MiB。";
@@ -57,10 +58,61 @@ enum MetricsConnection {
 impl MetricsConnection {
     fn description(&self) -> (&'static str, u32) {
         match self {
-            Self::Connecting => ("正在连接指标流", shell::MUTED),
+            Self::Connecting => ("正在连接指标流", shell::muted()),
             Self::Live => ("指标实时更新", 0x216047),
             Self::Reconnecting => ("指标连接已断开，正在重连", 0x8d3b29),
             Self::Closed => ("指标连接已关闭，请刷新", 0x8d3b29),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NoticeLevel {
+    Info,
+    Success,
+    Error,
+}
+
+#[derive(Clone)]
+struct Notice {
+    at: i64,
+    level: NoticeLevel,
+    message: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum JobFilter {
+    All,
+    Running,
+    Failed,
+    Succeeded,
+}
+
+impl JobFilter {
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "全部任务",
+            Self::Running => "进行中",
+            Self::Failed => "失败",
+            Self::Succeeded => "成功",
+        }
+    }
+
+    fn matches(self, state: JobState) -> bool {
+        match self {
+            Self::All => true,
+            Self::Running => matches!(state, JobState::Queued | JobState::Running),
+            Self::Failed => state == JobState::Failed,
+            Self::Succeeded => state == JobState::Succeeded,
+        }
+    }
+
+    fn next(self) -> Self {
+        match self {
+            Self::All => Self::Running,
+            Self::Running => Self::Failed,
+            Self::Failed => Self::Succeeded,
+            Self::Succeeded => Self::All,
         }
     }
 }
@@ -278,6 +330,14 @@ struct Prototype {
     candidate_error: Option<String>,
     candidate_note: Option<String>,
     network_pending: Option<NetworkConfigApplyResponse>,
+    notifications: Vec<Notice>,
+    unread_notices: usize,
+    notifications_open: bool,
+    job_filter: JobFilter,
+    audit_failed_only: bool,
+    system_logs: Option<SystemLogsResponse>,
+    system_logs_loading: bool,
+    system_logs_error: Option<String>,
     candidate_name_field: Entity<TextField>,
     candidate_match_field: Entity<TextField>,
     candidate_address_field: Entity<TextField>,
@@ -319,6 +379,7 @@ struct Fields {
 
 impl Prototype {
     fn new(route: Route, fields: Fields, window: &Window, cx: &mut Context<Self>) -> Self {
+        theme::init();
         let Fields {
             search: field,
             username: username_field,
@@ -474,8 +535,8 @@ impl Prototype {
                     view.jobs_error = Some(error);
                 }
                 view.sync_accessible_page();
-                if matches!(view.auth, AuthState::SignedIn(_)) && view.route == Route::Overview {
-                    view.refresh_metrics(cx);
+                if matches!(view.auth, AuthState::SignedIn(_)) {
+                    view.refresh_current_route(cx);
                 }
                 if matches!(view.auth, AuthState::Setup | AuthState::Login) {
                     window.focus(&view.username_field.read(cx).focus_handle(cx), cx);
@@ -637,6 +698,14 @@ impl Prototype {
             candidate_error: None,
             candidate_note: None,
             network_pending: None,
+            notifications: Vec::new(),
+            unread_notices: 0,
+            notifications_open: false,
+            job_filter: JobFilter::All,
+            audit_failed_only: false,
+            system_logs: None,
+            system_logs_loading: false,
+            system_logs_error: None,
             candidate_name_field,
             candidate_match_field,
             candidate_address_field,
@@ -699,6 +768,22 @@ impl Prototype {
         }
     }
 
+    /// 登录成功或恢复会话后，按当前路由加载真实数据，避免深链接页面停在空状态。
+    fn refresh_current_route(&mut self, cx: &mut Context<Self>) {
+        match self.route {
+            Route::Overview => self.refresh_metrics(cx),
+            Route::Files => self.refresh_files(1, cx),
+            Route::Storage => self.refresh_storage(cx),
+            Route::Shares => self.refresh_shares(cx),
+            Route::Network => self.refresh_network_page(cx),
+            Route::Tasks => self.refresh_jobs(cx),
+            Route::Account => self.refresh_sessions(cx),
+            Route::Users if self.is_admin() => self.refresh_users(cx),
+            Route::Audit if self.is_admin() => self.refresh_audit(false, cx),
+            _ => {}
+        }
+    }
+
     fn set_page(&mut self, route: Route, cx: &mut Context<Self>) {
         if self.route != route {
             if self.route == Route::Overview {
@@ -734,6 +819,82 @@ impl Prototype {
             }
             self.sync_accessible_page();
             cx.notify();
+        }
+    }
+
+    fn render_notifications(&self) -> gpui::AnyElement {
+        let mut list = div().w_full().flex().flex_col().gap_1();
+        if self.notifications.is_empty() {
+            list = list.child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(shell::muted()))
+                    .child("暂无通知。登录、任务、共享、存储和网络操作的结果会显示在这里。"),
+            );
+        }
+        for notice in self.notifications.iter().take(20) {
+            let (label, color) = match notice.level {
+                NoticeLevel::Info => ("信息", shell::muted()),
+                NoticeLevel::Success => ("成功", shell::success()),
+                NoticeLevel::Error => ("失败", shell::danger()),
+            };
+            list = list.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .p(px(8.))
+                    .border_b_1()
+                    .border_color(rgb(shell::border()))
+                    .child(div().text_sm().text_color(rgb(color)).child(format!(
+                        "{label} · {}",
+                        platform::format_timestamp(notice.at)
+                    )))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(200.))
+                            .text_sm()
+                            .child(notice.message.clone()),
+                    ),
+            );
+        }
+        let panel = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p(px(12.))
+            .border_1()
+            .border_color(rgb(shell::accent_soft_border()))
+            .bg(rgb(shell::panel()))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(div().text_size(px(14.)).child("通知中心"))
+                    .child(row_button(
+                        "notifications-clear".to_owned(),
+                        "清空通知".to_owned(),
+                        RowActionKind::ClearNotifications,
+                    )),
+            )
+            .child(list);
+        if theme::reduced_motion() {
+            panel.into_any_element()
+        } else {
+            panel
+                .with_animation(
+                    "nas-notifications-panel",
+                    Animation::new(theme::motion_duration(180)),
+                    |panel, delta| panel.opacity(delta),
+                )
+                .into_any_element()
         }
     }
 
@@ -930,6 +1091,43 @@ impl Prototype {
         .detach();
     }
 
+    fn load_logs(&mut self, unit: String, cx: &mut Context<Self>) {
+        if self.system_logs_loading {
+            return;
+        }
+        self.system_logs_loading = true;
+        self.system_logs_error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = logs_api::logs(&unit).await;
+            let _ = this.update(cx, |view, cx| {
+                view.system_logs_loading = false;
+                match result {
+                    Ok(logs) => {
+                        view.system_logs = Some(logs);
+                        view.notify(
+                            NoticeLevel::Info,
+                            format!("已读取 {} 的最近运行日志。", unit),
+                            cx,
+                        );
+                    }
+                    Err(error) => {
+                        let message = format!("无法读取运行日志。{error}");
+                        view.system_logs_error = Some(message.clone());
+                        view.notify(NoticeLevel::Error, message, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn cycle_job_filter(&mut self, cx: &mut Context<Self>) {
+        self.job_filter = self.job_filter.next();
+        cx.notify();
+    }
+
     fn refresh_jobs(&mut self, cx: &mut Context<Self>) {
         if self.jobs_loading {
             return;
@@ -953,6 +1151,7 @@ impl Prototype {
 
     fn upsert_job(&mut self, job: JobSummary, cx: &mut Context<Self>) {
         let state = job.state;
+        let job_id_for_notice = job.id.clone();
         match self.jobs.iter_mut().find(|existing| existing.id == job.id) {
             Some(existing) => *existing = job,
             None => {
@@ -971,7 +1170,25 @@ impl Prototype {
             }
             .to_owned(),
         );
-        cx.notify();
+        if state == JobState::Failed {
+            let message = self
+                .jobs
+                .iter()
+                .find(|job| job.id == job_id_for_notice)
+                .map(|job| {
+                    format!(
+                        "任务 {} 失败：{}",
+                        job.id,
+                        job.error
+                            .clone()
+                            .unwrap_or_else(|| "没有错误摘要".to_owned())
+                    )
+                })
+                .unwrap_or_else(|| "任务失败，请查看任务中心。".to_owned());
+            self.notify(NoticeLevel::Error, message, cx);
+        } else {
+            cx.notify();
+        }
     }
 
     fn create_optimize_job(&mut self, cx: &mut Context<Self>) {
@@ -1038,6 +1255,11 @@ impl Prototype {
                     Ok(user) => {
                         platform::set_auth_status(&format!("已登录：{}", user.username));
                         platform::clear_text_input();
+                        view.notify(
+                            NoticeLevel::Success,
+                            format!("已登录：{}。", user.username),
+                            cx,
+                        );
                         view.auth = AuthState::SignedIn(user);
                         view.auth_error = None;
                         view.password_visible = false;
@@ -1051,9 +1273,7 @@ impl Prototype {
                         if let Err(error) = platform::subscribe_jobs(platform::events_sender()) {
                             view.jobs_error = Some(error);
                         }
-                        if view.route == Route::Overview {
-                            view.refresh_metrics(cx);
-                        }
+                        view.refresh_current_route(cx);
                         view.sync_accessible_page();
                     }
                     Err(error) => {
@@ -1215,6 +1435,40 @@ impl Prototype {
             RowActionKind::NetworkCandidateConfirm => self.network_transaction_confirm(cx),
             RowActionKind::NetworkCandidateRollback => self.network_transaction_rollback(cx),
             RowActionKind::NetworkTransactionRefresh => self.network_transaction_refresh(cx),
+            RowActionKind::CycleTheme => {
+                let mode = theme::cycle_mode();
+                self.notify(
+                    NoticeLevel::Info,
+                    format!("主题已切换为：{}。", mode.label()),
+                    cx,
+                );
+            }
+            RowActionKind::CycleMotion => {
+                let motion = theme::cycle_motion();
+                self.notify(
+                    NoticeLevel::Info,
+                    format!("动效偏好已切换为：{}。", motion.label()),
+                    cx,
+                );
+            }
+            RowActionKind::ToggleNotifications => {
+                self.notifications_open = !self.notifications_open;
+                if self.notifications_open {
+                    self.unread_notices = 0;
+                }
+                cx.notify();
+            }
+            RowActionKind::ClearNotifications => {
+                self.notifications.clear();
+                self.unread_notices = 0;
+                cx.notify();
+            }
+            RowActionKind::JobsFilterCycle => self.cycle_job_filter(cx),
+            RowActionKind::AuditToggleFailed => {
+                self.audit_failed_only = !self.audit_failed_only;
+                cx.notify();
+            }
+            RowActionKind::LoadLogs(unit) => self.load_logs(unit, cx),
             RowActionKind::LinuxUserCreate => self.linux_user_create(cx),
             RowActionKind::LinuxUserToggleLock { name, locked } => {
                 self.linux_user_toggle_lock(name, locked, cx)
@@ -1647,8 +1901,8 @@ impl Prototype {
                 .items_center()
                 .justify_center()
                 .p(px(16.))
-                .bg(rgb(0xf5f7fa))
-                .text_color(rgb(0x192230))
+                .bg(rgb(shell::bg()))
+                .text_color(rgb(shell::text()))
                 .font(gpui::Font {
                     family: "IBM Plex Sans".into(),
                     fallbacks: Some(gpui::FontFallbacks::from_fonts(vec![
@@ -1667,13 +1921,13 @@ impl Prototype {
             .flex_col()
             .gap_3()
             .border_1()
-            .border_color(rgb(shell::BORDER))
-            .bg(rgb(shell::PANEL))
+            .border_color(rgb(shell::border()))
+            .bg(rgb(shell::panel()))
             .child(div().text_size(px(26.)).child(title))
             .child(
                 div()
                     .text_sm()
-                    .text_color(rgb(shell::MUTED))
+                    .text_color(rgb(shell::muted()))
                     .child(description.to_owned()),
             );
         if matches!(self.auth, AuthState::Setup | AuthState::Login) {
@@ -1705,7 +1959,7 @@ impl Prototype {
             card = card.child(
                 div()
                     .text_sm()
-                    .text_color(rgb(0x8d3b29))
+                    .text_color(rgb(shell::danger()))
                     .child(error.clone()),
             );
         }
@@ -1719,8 +1973,8 @@ impl Prototype {
                         .min_h(px(48.))
                         .px(px(12.))
                         .border_1()
-                        .border_color(rgb(0x8693a4))
-                        .bg(gpui::white())
+                        .border_color(rgb(shell::border_strong()))
+                        .bg(rgb(shell::panel()))
                         .cursor_pointer()
                         .child("刷新页面")
                         .on_click(|_, _, _| platform::reload()),
@@ -1738,11 +1992,11 @@ impl Prototype {
                     .min_h(px(48.))
                     .px(px(16.))
                     .bg(if self.auth_busy {
-                        rgb(0x9eb4d8)
+                        rgb(shell::accent_soft_border())
                     } else {
-                        rgb(0x2f6fed)
+                        rgb(shell::accent())
                     })
-                    .text_color(gpui::white())
+                    .text_color(rgb(shell::panel()))
                     .cursor_pointer()
                     .child(if self.auth_busy {
                         "请稍候…".to_owned()
@@ -1863,8 +2117,8 @@ impl Prototype {
                         .min_h(px(48.))
                         .px(px(12.))
                         .border_1()
-                        .border_color(rgb(0x8693a4))
-                        .bg(gpui::white())
+                        .border_color(rgb(shell::border_strong()))
+                        .bg(rgb(shell::panel()))
                         .cursor_pointer()
                         .child("退出登录")
                         .on_click(cx.listener(|view, _, _, cx| view.logout(cx)))
@@ -1912,7 +2166,7 @@ impl Prototype {
                 page.child(
                     div()
                         .text_sm()
-                        .text_color(rgb(shell::MUTED))
+                        .text_color(rgb(shell::muted()))
                         .child("尚未读取系统指标。"),
                 )
             })
@@ -1922,7 +2176,7 @@ impl Prototype {
             .children(self.metrics_error.iter().map(|error| {
                 div()
                     .text_sm()
-                    .text_color(rgb(0x8d3b29))
+                    .text_color(rgb(shell::danger()))
                     .child(error.clone())
             }))
             .child(
@@ -1939,7 +2193,7 @@ impl Prototype {
                         )
                         .min_h(px(50.)),
                     )
-                    .child(div().text_sm().text_color(rgb(shell::MUTED)).child(
+                    .child(div().text_sm().text_color(rgb(shell::muted())).child(
                         match &self.metrics {
                             Some(metrics) => format!(
                                 "采样于 {} · 主服务 {}",
@@ -1966,7 +2220,7 @@ impl Prototype {
             .child(
                 div()
                     .text_sm()
-                    .text_color(rgb(0x5b6675))
+                    .text_color(rgb(shell::muted()))
                     .child(OVERVIEW_DESCRIPTION),
             )
             .child(div().text_sm().child("中文输入测试"))
@@ -1993,7 +2247,7 @@ impl Prototype {
                     .child(
                         control(platform::FILE_UPLOAD, "上传测试文件", false)
                             .when(!self.can_upload(), |control| {
-                                control.text_color(rgb(0x657186))
+                                control.text_color(rgb(shell::muted()))
                             })
                             .on_click(
                                 cx.listener(|view, _: &ClickEvent, _, cx| view.start_upload(cx)),
@@ -2016,16 +2270,47 @@ impl Prototype {
     fn render_tasks(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let admin = matches!(&self.auth, AuthState::SignedIn(user) if user.role == UserRole::Admin);
         let mut actions: Vec<(String, String, RowActionKind)> = Vec::new();
+        actions.push((
+            "jobs-filter".to_owned(),
+            format!("筛选：{}", self.job_filter.label()),
+            RowActionKind::JobsFilterCycle,
+        ));
+        let visible: Vec<&JobSummary> = self
+            .jobs
+            .iter()
+            .filter(|job| self.job_filter.matches(job.state))
+            .collect();
         let mut rows = div().w_full().flex().flex_col().gap_2();
-        if self.jobs.is_empty() && !self.jobs_loading {
+        rows = rows.child(
+            div()
+                .text_sm()
+                .text_color(rgb(shell::muted()))
+                .child(format!(
+                    "共 {} 个任务 · 进行中 {} · 失败 {} · 成功 {}",
+                    self.jobs.len(),
+                    self.jobs
+                        .iter()
+                        .filter(|job| matches!(job.state, JobState::Queued | JobState::Running))
+                        .count(),
+                    self.jobs
+                        .iter()
+                        .filter(|job| job.state == JobState::Failed)
+                        .count(),
+                    self.jobs
+                        .iter()
+                        .filter(|job| job.state == JobState::Succeeded)
+                        .count()
+                )),
+        );
+        if visible.is_empty() && !self.jobs_loading {
             rows = rows.child(
                 div()
                     .text_sm()
-                    .text_color(rgb(shell::MUTED))
+                    .text_color(rgb(shell::muted()))
                     .child("暂无任务记录。管理员可以运行一次数据库维护任务。"),
             );
         }
-        for job in &self.jobs {
+        for job in visible {
             let cancellable = admin && job.state == JobState::Queued;
             let job_id = job.id.clone();
             let mut row = div()
@@ -2035,8 +2320,8 @@ impl Prototype {
                 .gap_1()
                 .p(px(12.))
                 .border_1()
-                .border_color(rgb(shell::BORDER))
-                .bg(rgb(shell::PANEL))
+                .border_color(rgb(shell::border()))
+                .bg(rgb(shell::panel()))
                 .child(
                     div()
                         .flex()
@@ -2051,19 +2336,24 @@ impl Prototype {
                         .child(
                             div()
                                 .text_sm()
-                                .text_color(rgb(shell::MUTED))
+                                .text_color(rgb(shell::muted()))
                                 .child(format!("进度 {}%", job.progress)),
                         ),
                 )
-                .child(div().text_sm().text_color(rgb(shell::MUTED)).child(format!(
-                    "创建 {}",
-                    platform::format_timestamp(job.created_at)
-                )));
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(shell::muted()))
+                        .child(format!(
+                            "创建 {}",
+                            platform::format_timestamp(job.created_at)
+                        )),
+                );
             if let Some(finished) = job.finished_at {
                 row = row.child(
                     div()
                         .text_sm()
-                        .text_color(rgb(shell::MUTED))
+                        .text_color(rgb(shell::muted()))
                         .child(format!("结束 {}", platform::format_timestamp(finished))),
                 );
             }
@@ -2071,7 +2361,7 @@ impl Prototype {
                 row = row.child(
                     div()
                         .text_sm()
-                        .text_color(rgb(0x8d3b29))
+                        .text_color(rgb(shell::danger()))
                         .child(error.clone()),
                 );
             }
@@ -2099,7 +2389,7 @@ impl Prototype {
                 .child(
                     div()
                         .text_sm()
-                        .text_color(rgb(0x5b6675))
+                        .text_color(rgb(shell::muted()))
                         .child(TASKS_DESCRIPTION),
                 )
                 .child(
@@ -2109,6 +2399,11 @@ impl Prototype {
                         .gap_2()
                         .child(control("nas-jobs-refresh", "刷新列表", false).on_click(
                             cx.listener(|view, _: &ClickEvent, _, cx| view.refresh_jobs(cx)),
+                        ))
+                        .child(row_button(
+                            "jobs-filter".to_owned(),
+                            format!("筛选：{}", self.job_filter.label()),
+                            RowActionKind::JobsFilterCycle,
                         ))
                         .when(admin, |bar| {
                             bar.child(
@@ -2128,7 +2423,7 @@ impl Prototype {
                 .children(self.jobs_error.iter().map(|error| {
                     div()
                         .text_sm()
-                        .text_color(rgb(0x8d3b29))
+                        .text_color(rgb(shell::danger()))
                         .child(error.clone())
                 }))
                 .when(self.jobs_loading, |page| {
@@ -2151,8 +2446,8 @@ impl Prototype {
             .max_w(px(520.))
             .p(px(20.))
             .border_1()
-            .border_color(rgb(shell::BORDER))
-            .bg(rgb(shell::PANEL))
+            .border_color(rgb(shell::border()))
+            .bg(rgb(shell::panel()))
             .flex()
             .flex_col()
             .gap_2()
@@ -2160,7 +2455,7 @@ impl Prototype {
             .child(
                 div()
                     .text_sm()
-                    .text_color(rgb(shell::MUTED))
+                    .text_color(rgb(shell::muted()))
                     .child("更新密码后，其他登录会话会被撤销，当前会话保持登录。"),
             )
             .child(div().text_sm().child("当前密码"))
@@ -2182,7 +2477,7 @@ impl Prototype {
             password_card = password_card.child(
                 div()
                     .text_sm()
-                    .text_color(rgb(0x216047))
+                    .text_color(rgb(shell::success()))
                     .child(status.clone()),
             );
         }
@@ -2190,7 +2485,7 @@ impl Prototype {
             password_card = password_card.child(
                 div()
                     .text_sm()
-                    .text_color(rgb(0x8d3b29))
+                    .text_color(rgb(shell::danger()))
                     .child(error.clone()),
             );
         }
@@ -2213,8 +2508,8 @@ impl Prototype {
             .w_full()
             .p(px(20.))
             .border_1()
-            .border_color(rgb(shell::BORDER))
-            .bg(rgb(shell::PANEL))
+            .border_color(rgb(shell::border()))
+            .bg(rgb(shell::panel()))
             .flex()
             .flex_col()
             .gap_2()
@@ -2237,7 +2532,7 @@ impl Prototype {
             .child(
                 div()
                     .text_sm()
-                    .text_color(rgb(shell::MUTED))
+                    .text_color(rgb(shell::muted()))
                     .child("来源与最近活动时间用于识别异常登录。"),
             );
         if let Some(note) = &self.sessions_note {
@@ -2247,7 +2542,7 @@ impl Prototype {
             sessions_card = sessions_card.child(
                 div()
                     .text_sm()
-                    .text_color(rgb(0x8d3b29))
+                    .text_color(rgb(shell::danger()))
                     .child(error.clone()),
             );
         }
@@ -2258,7 +2553,7 @@ impl Prototype {
             sessions_card = sessions_card.child(
                 div()
                     .text_sm()
-                    .text_color(rgb(shell::MUTED))
+                    .text_color(rgb(shell::muted()))
                     .child("暂无会话记录。进入本页会自动读取。"),
             );
         }
@@ -2271,20 +2566,30 @@ impl Prototype {
                 .gap_2()
                 .py(px(8.))
                 .border_b_1()
-                .border_color(rgb(shell::BORDER))
+                .border_color(rgb(shell::border()))
                 .child(div().text_sm().child(if session.current {
                     "当前会话"
                 } else {
                     "其他会话"
                 }))
-                .child(div().text_sm().text_color(rgb(shell::MUTED)).child(format!(
-                    "来源 {}",
-                    session.source_ip.as_deref().unwrap_or("未知")
-                )))
-                .child(div().text_sm().text_color(rgb(shell::MUTED)).child(format!(
-                    "最近活动 {}",
-                    platform::format_timestamp(session.last_seen_at)
-                )));
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(shell::muted()))
+                        .child(format!(
+                            "来源 {}",
+                            session.source_ip.as_deref().unwrap_or("未知")
+                        )),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(shell::muted()))
+                        .child(format!(
+                            "最近活动 {}",
+                            platform::format_timestamp(session.last_seen_at)
+                        )),
+                );
             if !session.current {
                 let key = format!("session-revoke-{}", session.id);
                 actions.push((
@@ -2378,7 +2683,7 @@ impl Prototype {
             list = list.child(
                 div()
                     .text_sm()
-                    .text_color(rgb(shell::MUTED))
+                    .text_color(rgb(shell::muted()))
                     .child("暂无用户记录。"),
             );
         }
@@ -2387,30 +2692,28 @@ impl Prototype {
             let role = user.role;
             let disabled = user.disabled;
             let pending = self.pending_delete.as_deref() == Some(user.id.as_str());
-            let mut row = div()
-                .w_full()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .p(px(10.))
-                .border_b_1()
-                .border_color(rgb(shell::BORDER))
-                .child(div().text_sm().child(format!(
-                    "{}（{}）",
-                    user.username,
-                    role_label(user.role)
-                )))
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(rgb(shell::MUTED))
-                        .child(if user.disabled {
+            let mut row =
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .p(px(10.))
+                    .border_b_1()
+                    .border_color(rgb(shell::border()))
+                    .child(div().text_sm().child(format!(
+                        "{}（{}）",
+                        user.username,
+                        role_label(user.role)
+                    )))
+                    .child(div().text_sm().text_color(rgb(shell::muted())).child(
+                        if user.disabled {
                             "已禁用"
                         } else {
                             "已启用"
-                        }),
-                );
+                        },
+                    ));
             let who = user.username.clone();
             if pending {
                 let confirm_key = format!("user-confirm-{who}");
@@ -2432,7 +2735,7 @@ impl Prototype {
                             "确认删除".to_owned(),
                             RowActionKind::ConfirmDeleteUser(id.clone()),
                         )
-                        .bg(rgb(0xf6d9d3)),
+                        .bg(rgb(shell::danger_soft())),
                     )
                     .child(row_button(
                         cancel_key,
@@ -2498,7 +2801,7 @@ impl Prototype {
         page.child(
             div()
                 .text_sm()
-                .text_color(rgb(0x5b6675))
+                .text_color(rgb(shell::muted()))
                 .child("禁用会立即撤销该用户的全部会话；删除与降级受最后管理员保护。"),
         )
         .children(
@@ -2509,7 +2812,7 @@ impl Prototype {
         .children(self.users_error.iter().map(|error| {
             div()
                 .text_sm()
-                .text_color(rgb(0x8d3b29))
+                .text_color(rgb(shell::danger()))
                 .child(error.clone())
         }))
         .when(self.users_loading, |page| {
@@ -2523,21 +2826,47 @@ impl Prototype {
             platform::set_row_actions(Vec::new());
             return div().child("需要管理员权限。");
         }
-        platform::set_row_actions(vec![(
-            "audit-prune".to_owned(),
-            "清理全部审计记录".to_owned(),
-            PlatformEvent::RowAction(RowActionKind::PruneAudit),
-        )]);
+        platform::set_row_actions(vec![
+            (
+                "audit-prune".to_owned(),
+                "清理全部审计记录".to_owned(),
+                PlatformEvent::RowAction(RowActionKind::PruneAudit),
+            ),
+            (
+                "audit-failed-toggle".to_owned(),
+                if self.audit_failed_only {
+                    "显示全部审计".to_owned()
+                } else {
+                    "只看失败审计".to_owned()
+                },
+                PlatformEvent::RowAction(RowActionKind::AuditToggleFailed),
+            ),
+            (
+                "audit-logs-nasd".to_owned(),
+                "读取 nasd 运行日志".to_owned(),
+                PlatformEvent::RowAction(RowActionKind::LoadLogs("nasd.service".to_owned())),
+            ),
+            (
+                "audit-logs-privd".to_owned(),
+                "读取 nas-privd 运行日志".to_owned(),
+                PlatformEvent::RowAction(RowActionKind::LoadLogs("nas-privd.service".to_owned())),
+            ),
+        ]);
+        let visible: Vec<&AuditEventSummary> = self
+            .audit_events
+            .iter()
+            .filter(|event| !self.audit_failed_only || event.outcome == AuditOutcome::Failure)
+            .collect();
         let mut list = div().w_full().flex().flex_col().gap_2();
-        if self.audit_events.is_empty() && !self.audit_loading {
+        if visible.is_empty() && !self.audit_loading {
             list = list.child(
                 div()
                     .text_sm()
-                    .text_color(rgb(shell::MUTED))
+                    .text_color(rgb(shell::muted()))
                     .child("暂无审计记录。"),
             );
         }
-        for event in &self.audit_events {
+        for event in visible {
             let mut row = div()
                 .w_full()
                 .flex()
@@ -2545,7 +2874,7 @@ impl Prototype {
                 .gap_1()
                 .p(px(10.))
                 .border_b_1()
-                .border_color(rgb(shell::BORDER))
+                .border_color(rgb(shell::border()))
                 .child(
                     div()
                         .flex()
@@ -2561,8 +2890,8 @@ impl Prototype {
                             div()
                                 .text_sm()
                                 .text_color(rgb(match event.outcome {
-                                    AuditOutcome::Success => 0x216047,
-                                    AuditOutcome::Failure => 0x8d3b29,
+                                    AuditOutcome::Success => shell::success(),
+                                    AuditOutcome::Failure => shell::danger(),
                                 }))
                                 .child(outcome_label(event.outcome)),
                         ),
@@ -2570,14 +2899,14 @@ impl Prototype {
                 .child(
                     div()
                         .text_sm()
-                        .text_color(rgb(shell::MUTED))
+                        .text_color(rgb(shell::muted()))
                         .child(format!("操作者 {}", event.actor_name)),
                 );
             if let Some(target) = &event.target {
                 row = row.child(
                     div()
                         .text_sm()
-                        .text_color(rgb(shell::MUTED))
+                        .text_color(rgb(shell::muted()))
                         .child(format!("目标 {target}")),
                 );
             }
@@ -2588,7 +2917,7 @@ impl Prototype {
                 row = row.child(
                     div()
                         .text_sm()
-                        .text_color(rgb(shell::MUTED))
+                        .text_color(rgb(shell::muted()))
                         .child(format!("来源 {source}")),
                 );
             }
@@ -2603,7 +2932,7 @@ impl Prototype {
             .child(
                 div()
                     .text_sm()
-                    .text_color(rgb(0x5b6675))
+                    .text_color(rgb(shell::muted()))
                     .child("审计记录按时间倒序展示，超过保留期的记录会自动清理。"),
             )
             .child(
@@ -2620,11 +2949,31 @@ impl Prototype {
                         ))
                     })
                     .child(row_button(
+                        "audit-failed-toggle".to_owned(),
+                        if self.audit_failed_only {
+                            "显示全部审计".to_owned()
+                        } else {
+                            "只看失败审计".to_owned()
+                        },
+                        RowActionKind::AuditToggleFailed,
+                    ))
+                    .child(row_button(
+                        "audit-logs-nasd".to_owned(),
+                        "nasd 日志".to_owned(),
+                        RowActionKind::LoadLogs("nasd.service".to_owned()),
+                    ))
+                    .child(row_button(
+                        "audit-logs-privd".to_owned(),
+                        "nas-privd 日志".to_owned(),
+                        RowActionKind::LoadLogs("nas-privd.service".to_owned()),
+                    ))
+                    .child(row_button(
                         "audit-prune".to_owned(),
                         "清理全部审计记录".to_owned(),
                         RowActionKind::PruneAudit,
                     )),
             )
+            .child(self.render_system_logs())
             .children(
                 self.audit_note
                     .iter()
@@ -2633,13 +2982,67 @@ impl Prototype {
             .children(self.audit_error.iter().map(|error| {
                 div()
                     .text_sm()
-                    .text_color(rgb(0x8d3b29))
+                    .text_color(rgb(shell::danger()))
                     .child(error.clone())
             }))
             .when(self.audit_loading, |page| {
                 page.child(div().text_sm().child("正在读取审计记录…"))
             })
             .child(list)
+    }
+}
+
+impl Prototype {
+    fn render_system_logs(&self) -> impl IntoElement {
+        let mut block = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p(px(12.))
+            .border_1()
+            .border_color(rgb(shell::border()))
+            .bg(rgb(shell::panel()))
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .child("运行日志（journal，最近 200 行，最新在前）"),
+            );
+        if let Some(logs) = &self.system_logs {
+            block = block
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(shell::muted()))
+                        .child(format!(
+                            "{} · 采集 {} · {} 行{}",
+                            logs.unit,
+                            platform::format_timestamp(logs.collected_at),
+                            logs.lines.len(),
+                            if logs.truncated { " · 已裁剪" } else { "" }
+                        )),
+                )
+                .child(code_lines(&logs.lines.join("\n"), 200));
+        } else if !self.system_logs_loading {
+            block = block.child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(shell::muted()))
+                    .child("选择上方按钮读取 nasd 或 nas-privd 的最近运行日志。"),
+            );
+        }
+        if let Some(error) = &self.system_logs_error {
+            block = block.child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(shell::danger()))
+                    .child(error.clone()),
+            );
+        }
+        if self.system_logs_loading {
+            block = block.child(div().text_sm().child("正在读取运行日志…"));
+        }
+        block
     }
 }
 
@@ -2662,7 +3065,7 @@ fn code_lines(text: &str, limit: usize) -> impl IntoElement {
         .flex()
         .flex_col()
         .p(px(8.))
-        .bg(rgb(0xf4f6fa))
+        .bg(rgb(shell::subtle()))
         .children(text.lines().take(limit).map(|line| {
             div().text_sm().child(if line.is_empty() {
                 "\u{00a0}".to_owned()
@@ -2680,13 +3083,13 @@ fn network_service_card(service: &NetworkServiceState) -> impl IntoElement {
         .gap_1()
         .p(px(12.))
         .border_1()
-        .border_color(rgb(shell::BORDER))
-        .bg(rgb(shell::PANEL))
+        .border_color(rgb(shell::border()))
+        .bg(rgb(shell::panel()))
         .child(div().text_size(px(13.)).child(service.unit.clone()))
         .child(
             div()
                 .text_sm()
-                .text_color(rgb(shell::MUTED))
+                .text_color(rgb(shell::muted()))
                 .child(if service.installed {
                     format!(
                         "{} / {}",
@@ -2730,8 +3133,8 @@ fn row_button(key: String, label: String, event: RowActionKind) -> gpui::Statefu
         .min_h(px(36.))
         .px(px(12.))
         .border_1()
-        .border_color(rgb(0x8693a4))
-        .bg(gpui::white())
+        .border_color(rgb(shell::border_strong()))
+        .bg(rgb(shell::panel()))
         .cursor_pointer()
         .child(label)
         .child(
@@ -2757,11 +3160,11 @@ fn control(id: &'static str, label: &'static str, current: bool) -> gpui::Statef
         .min_h(px(48.))
         .px(px(12.))
         .border_1()
-        .border_color(rgb(0x8693a4))
+        .border_color(rgb(shell::border_strong()))
         .bg(if current {
-            rgb(0xdbe6ff)
+            rgb(shell::accent_soft())
         } else {
-            rgb(0xffffff)
+            rgb(shell::panel())
         })
         .cursor_pointer()
         .child(label)
@@ -2831,7 +3234,44 @@ impl Render for Prototype {
                         control(route.link_id(), route.title(), route == self.route)
                             .on_click(move |_, _, _| platform::navigate(route.path()))
                     }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .pt(px(8.))
+                    .child(row_button(
+                        "theme-cycle".to_owned(),
+                        format!("主题：{}", theme::mode().label()),
+                        RowActionKind::CycleTheme,
+                    ))
+                    .child(row_button(
+                        "motion-cycle".to_owned(),
+                        format!("动效：{}", theme::motion().label()),
+                        RowActionKind::CycleMotion,
+                    ))
+                    .child(row_button(
+                        "notifications-toggle".to_owned(),
+                        if self.notifications_open {
+                            "收起通知".to_owned()
+                        } else if self.unread_notices > 0 {
+                            format!("通知 {}", self.unread_notices)
+                        } else {
+                            "通知".to_owned()
+                        },
+                        RowActionKind::ToggleNotifications,
+                    )),
             );
+        let page = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .when(self.notifications_open, |wrapper| {
+                wrapper.child(self.render_notifications())
+            })
+            .child(page);
         shell::layout(window, self.route.title(), &self.server, navigation, page).into_any_element()
     }
 }
@@ -3250,7 +3690,7 @@ impl Prototype {
             rows = rows.child(
                 div()
                     .text_sm()
-                    .text_color(rgb(shell::MUTED))
+                    .text_color(rgb(shell::muted()))
                     .child("此目录为空。可用「上传」或拖放添加内容。"),
             );
         }
@@ -3279,9 +3719,9 @@ impl Prototype {
                     .items_center()
                     .gap_2()
                     .p(px(10.))
-                    .bg(rgb(if selected { 0xe8f0fd } else { shell::PANEL }))
+                    .bg(rgb(if selected { 0xe8f0fd } else { shell::panel() }))
                     .border_b_1()
-                    .border_color(rgb(shell::BORDER))
+                    .border_color(rgb(shell::border()))
                     .child(
                         div()
                             .min_w(px(160.))
@@ -3289,7 +3729,12 @@ impl Prototype {
                             .text_size(px(13.))
                             .child(format!("{kind} · {}", entry.name)),
                     )
-                    .child(div().text_sm().text_color(rgb(shell::MUTED)).child(detail))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(shell::muted()))
+                            .child(detail),
+                    )
                     .child(row_button(
                         format!("files-{index}-open"),
                         if entry.kind == FileKind::Directory {
@@ -3361,9 +3806,9 @@ impl Prototype {
                     div()
                         .w_full()
                         .p(px(12.))
-                        .bg(rgb(shell::PANEL))
+                        .bg(rgb(shell::panel()))
                         .border_1()
-                        .border_color(rgb(shell::BORDER))
+                        .border_color(rgb(shell::border()))
                         .text_size(px(12.))
                         .child(body),
                 );
@@ -3380,7 +3825,7 @@ impl Prototype {
                 trash_panel = trash_panel.child(
                     div()
                         .text_sm()
-                        .text_color(rgb(shell::MUTED))
+                        .text_color(rgb(shell::muted()))
                         .child("回收站为空。"),
                 );
             }
@@ -3395,7 +3840,7 @@ impl Prototype {
                             .gap_2()
                             .p(px(8.))
                             .border_b_1()
-                            .border_color(rgb(shell::BORDER))
+                            .border_color(rgb(shell::border()))
                             .child(div().min_w(px(160.)).flex_1().text_size(px(13.)).child(
                                 format!(
                                     "{} · {}",
@@ -3406,7 +3851,7 @@ impl Prototype {
                             .child(
                                 div()
                                     .text_sm()
-                                    .text_color(rgb(shell::MUTED))
+                                    .text_color(rgb(shell::muted()))
                                     .child(platform::format_timestamp(entry.deleted_at)),
                             )
                             .child(row_button(
@@ -3442,11 +3887,11 @@ impl Prototype {
                     Self::format_size(state.total)
                 )))
                 .child(
-                    div().w_full().h(px(8.)).bg(rgb(0xe3e9f2)).child(
+                    div().w_full().h(px(8.)).bg(rgb(shell::border())).child(
                         div()
                             .h(px(8.))
                             .w(gpui::relative((percent / 100.0) as f32))
-                            .bg(rgb(0x2f6fed)),
+                            .bg(rgb(shell::accent())),
                     ),
                 )
         });
@@ -3809,7 +4254,7 @@ impl Prototype {
             rows = rows.child(
                 div()
                     .text_sm()
-                    .text_color(rgb(shell::MUTED))
+                    .text_color(rgb(shell::muted()))
                     .child("未读取到块设备，或没有可展示的物理磁盘。"),
             );
         }
@@ -3821,8 +4266,8 @@ impl Prototype {
                 .gap_2()
                 .p(px(12.))
                 .border_1()
-                .border_color(rgb(shell::BORDER))
-                .bg(rgb(shell::PANEL))
+                .border_color(rgb(shell::border()))
+                .bg(rgb(shell::panel()))
                 .child(
                     div()
                         .flex()
@@ -3837,10 +4282,10 @@ impl Prototype {
                         .child(
                             div()
                                 .text_sm()
-                                .text_color(rgb(shell::MUTED))
+                                .text_color(rgb(shell::muted()))
                                 .child(Self::format_size(disk.size_bytes)),
                         )
-                        .child(div().text_sm().text_color(rgb(shell::MUTED)).child(
+                        .child(div().text_sm().text_color(rgb(shell::muted())).child(
                             if disk.rotational {
                                 "机械硬盘"
                             } else {
@@ -3848,10 +4293,12 @@ impl Prototype {
                             },
                         ))
                         .when(disk.bus.is_some(), |row| {
-                            row.child(div().text_sm().text_color(rgb(shell::MUTED)).child(format!(
-                                "接口 {}",
-                                disk.bus.clone().unwrap_or_default().to_uppercase()
-                            )))
+                            row.child(div().text_sm().text_color(rgb(shell::muted())).child(
+                                format!(
+                                    "接口 {}",
+                                    disk.bus.clone().unwrap_or_default().to_uppercase()
+                                ),
+                            ))
                         })
                         .when(disk.removable, |row| {
                             row.child(div().text_sm().child("可移动"))
@@ -3866,15 +4313,20 @@ impl Prototype {
                             |row| row.child(div().text_sm().child("查询中…")),
                         ),
                 )
-                .child(div().text_sm().text_color(rgb(shell::MUTED)).child(format!(
-                    "序列号 {}",
-                    disk.serial.clone().unwrap_or_else(|| "未知".to_owned())
-                )));
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(shell::muted()))
+                        .child(format!(
+                            "序列号 {}",
+                            disk.serial.clone().unwrap_or_else(|| "未知".to_owned())
+                        )),
+                );
             if disk.partitions.is_empty() {
                 card = card.child(
                     div()
                         .text_sm()
-                        .text_color(rgb(shell::MUTED))
+                        .text_color(rgb(shell::muted()))
                         .child("没有可展示的分区。"),
                 );
             }
@@ -3908,13 +4360,13 @@ impl Prototype {
                     .child(
                         div()
                             .text_sm()
-                            .text_color(rgb(shell::MUTED))
+                            .text_color(rgb(shell::muted()))
                             .child(format!("{filesystem} · {uuid}")),
                     )
                     .child(
                         div()
                             .text_sm()
-                            .text_color(rgb(shell::MUTED))
+                            .text_color(rgb(shell::muted()))
                             .child(format!("挂载点 {mount}")),
                     );
                 match &part.mount_point {
@@ -3929,7 +4381,7 @@ impl Prototype {
                         row = row.child(
                             div()
                                 .text_sm()
-                                .text_color(rgb(shell::MUTED))
+                                .text_color(rgb(shell::muted()))
                                 .child("系统挂载，不在存储中心管理"),
                         );
                     }
@@ -3981,62 +4433,71 @@ impl Prototype {
                 .flex_col()
                 .gap_1()
                 .p(px(12.))
-                .bg(rgb(shell::PANEL))
+                .bg(rgb(shell::panel()))
                 .border_1()
-                .border_color(rgb(shell::BORDER))
+                .border_color(rgb(shell::border()))
                 .child(
                     div()
                         .text_size(px(13.))
                         .child(format!("{} · {verdict}", health.device)),
                 )
                 .when(!details.is_empty(), |panel| {
-                    panel.child(div().text_sm().text_color(rgb(shell::MUTED)).child(details))
+                    panel.child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(shell::muted()))
+                            .child(details),
+                    )
                 })
         });
 
-        let capacity_panel = self.storage_capacity.as_ref().map(|mounts| {
-            let mut panel = div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(div().text_size(px(13.)).child("挂载容量"));
-            for mount in mounts {
-                let percent = if mount.total_bytes == 0 {
-                    0.0
-                } else {
-                    mount.used_bytes as f64 * 100.0 / mount.total_bytes as f64
-                };
-                panel = panel.child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
-                        .child(
+        let capacity_panel =
+            self.storage_capacity.as_ref().map(|mounts| {
+                let mut panel = div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(div().text_size(px(13.)).child("挂载容量"));
+                for mount in mounts {
+                    let percent = if mount.total_bytes == 0 {
+                        0.0
+                    } else {
+                        mount.used_bytes as f64 * 100.0 / mount.total_bytes as f64
+                    };
+                    panel =
+                        panel.child(
                             div()
-                                .min_w(px(160.))
-                                .flex_1()
-                                .text_size(px(13.))
-                                .child(format!("{} · {}", mount.source, mount.filesystem)),
-                        )
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(rgb(shell::MUTED))
-                                .child(mount.mount_point.clone()),
-                        )
-                        .child(div().text_sm().text_color(rgb(shell::MUTED)).child(format!(
-                            "{} / {}（{percent:.0}%）· 可用 {}",
-                            Self::format_size(mount.used_bytes),
-                            Self::format_size(mount.total_bytes),
-                            Self::format_size(mount.available_bytes)
-                        ))),
-                );
-            }
-            panel
-        });
+                                .w_full()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .min_w(px(160.))
+                                        .flex_1()
+                                        .text_size(px(13.))
+                                        .child(format!("{} · {}", mount.source, mount.filesystem)),
+                                )
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(rgb(shell::muted()))
+                                        .child(mount.mount_point.clone()),
+                                )
+                                .child(div().text_sm().text_color(rgb(shell::muted())).child(
+                                    format!(
+                                        "{} / {}（{percent:.0}%）· 可用 {}",
+                                        Self::format_size(mount.used_bytes),
+                                        Self::format_size(mount.total_bytes),
+                                        Self::format_size(mount.available_bytes)
+                                    ),
+                                )),
+                        );
+                }
+                panel
+            });
 
         let mut mount_panel = div().w_full().flex().flex_col().gap_2();
         if admin {
@@ -4045,7 +4506,7 @@ impl Prototype {
                 .child(
                     div()
                         .text_sm()
-                        .text_color(rgb(shell::MUTED))
+                        .text_color(rgb(shell::muted()))
                         .child("目标固定为 /data/mnt/<挂载点名>，使用 nosuid,nodev；挂载点必须为空，失败会自动回滚。"),
                 )
                 .child(
@@ -4122,7 +4583,7 @@ impl Prototype {
             .child(
                 div()
                     .text_sm()
-                    .text_color(rgb(0x5b6675))
+                    .text_color(rgb(shell::muted()))
                     .child(STORAGE_DESCRIPTION),
             )
             .child(div().flex().flex_wrap().gap_2().child(row_button(
@@ -4138,7 +4599,7 @@ impl Prototype {
             .children(self.storage_error.iter().map(|error| {
                 div()
                     .text_sm()
-                    .text_color(rgb(0x8d3b29))
+                    .text_color(rgb(shell::danger()))
                     .child(error.clone())
             }))
             .when(self.storage_loading, |page| {
@@ -4196,17 +4657,31 @@ impl Prototype {
         .detach();
     }
 
-    fn share_note(&mut self, message: String, cx: &mut Context<Self>) {
+    /// 应用内通知中心：保留最近 50 条，未读计数在导航中展示。
+    fn notify(&mut self, level: NoticeLevel, message: String, cx: &mut Context<Self>) {
         platform::announce(&message);
-        self.shares_note = Some(message);
-        self.shares_error = None;
+        let notice = Notice {
+            at: platform::unix_now(),
+            level,
+            message,
+        };
+        self.notifications.insert(0, notice);
+        self.notifications.truncate(50);
+        if !self.notifications_open {
+            self.unread_notices = self.unread_notices.saturating_add(1).min(99);
+        }
         cx.notify();
     }
 
+    fn share_note(&mut self, message: String, cx: &mut Context<Self>) {
+        self.shares_note = Some(message.clone());
+        self.shares_error = None;
+        self.notify(NoticeLevel::Success, message, cx);
+    }
+
     fn share_error(&mut self, message: String, cx: &mut Context<Self>) {
-        platform::announce(&message);
-        self.shares_error = Some(message);
-        cx.notify();
+        self.shares_error = Some(message.clone());
+        self.notify(NoticeLevel::Error, message, cx);
     }
 
     fn shares_ask_create(&mut self, cx: &mut Context<Self>) {
@@ -4803,7 +5278,7 @@ impl Prototype {
             share_rows = share_rows.child(
                 div()
                     .text_sm()
-                    .text_color(rgb(shell::MUTED))
+                    .text_color(rgb(shell::muted()))
                     .child("暂无共享配置。"),
             );
         }
@@ -4816,8 +5291,8 @@ impl Prototype {
                 .gap_2()
                 .p(px(12.))
                 .border_1()
-                .border_color(rgb(shell::BORDER))
-                .bg(rgb(shell::PANEL))
+                .border_color(rgb(shell::border()))
+                .bg(rgb(shell::panel()))
                 .child(
                     div()
                         .min_w(px(180.))
@@ -4828,10 +5303,10 @@ impl Prototype {
                 .child(
                     div()
                         .text_sm()
-                        .text_color(rgb(shell::MUTED))
+                        .text_color(rgb(shell::muted()))
                         .child(if share.read_only { "只读" } else { "读写" }),
                 )
-                .child(div().text_sm().text_color(rgb(shell::MUTED)).child(
+                .child(div().text_sm().text_color(rgb(shell::muted())).child(
                     if share.valid_users.is_empty() {
                         "所有 SMB 用户".to_owned()
                     } else {
@@ -4864,7 +5339,7 @@ impl Prototype {
             user_rows = user_rows.child(
                 div()
                     .text_sm()
-                    .text_color(rgb(shell::MUTED))
+                    .text_color(rgb(shell::muted()))
                     .child("暂无 Linux 普通用户。"),
             );
         }
@@ -4878,8 +5353,8 @@ impl Prototype {
                 .gap_2()
                 .p(px(12.))
                 .border_1()
-                .border_color(rgb(shell::BORDER))
-                .bg(rgb(shell::PANEL))
+                .border_color(rgb(shell::border()))
+                .bg(rgb(shell::panel()))
                 .child(
                     div()
                         .min_w(px(160.))
@@ -4890,13 +5365,13 @@ impl Prototype {
                 .child(
                     div()
                         .text_sm()
-                        .text_color(rgb(shell::MUTED))
+                        .text_color(rgb(shell::muted()))
                         .child(if locked { "已锁定" } else { "未锁定" }),
                 )
                 .child(
                     div()
                         .text_sm()
-                        .text_color(rgb(shell::MUTED))
+                        .text_color(rgb(shell::muted()))
                         .child(if user.samba {
                             "SMB 账号"
                         } else {
@@ -4950,7 +5425,7 @@ impl Prototype {
                             RowActionKind::SharesAskCreate,
                         )),
                 )
-                .child(div().text_sm().text_color(rgb(shell::MUTED)).child(
+                .child(div().text_sm().text_color(rgb(shell::muted())).child(
                     "共享路径必须位于 /data/files 或 /data/shares 之下；创建前会二次确认。",
                 ));
         }
@@ -5007,7 +5482,7 @@ impl Prototype {
         let mut share_admin = div().w_full().flex().flex_col().gap_2();
         if self.shares_pending {
             share_admin =
-                share_admin.child(div().text_sm().text_color(rgb(0x8d3b29)).child(
+                share_admin.child(div().text_sm().text_color(rgb(shell::danger())).child(
                     "上一次共享变更结果未确认：列表是最后一次成功应用的状态，可重试原操作。",
                 ));
         }
@@ -5049,7 +5524,7 @@ impl Prototype {
                 .child(
                     div()
                         .text_sm()
-                        .text_color(rgb(shell::MUTED))
+                        .text_color(rgb(shell::muted()))
                         .child("非递归，仅共享根目录；共享根必须由 root 拥有且其他用户不可写。"),
                 )
                 .child(
@@ -5084,9 +5559,9 @@ impl Prototype {
                     div()
                         .w_full()
                         .p(px(12.))
-                        .bg(rgb(shell::PANEL))
+                        .bg(rgb(shell::panel()))
                         .border_1()
-                        .border_color(rgb(shell::BORDER))
+                        .border_color(rgb(shell::border()))
                         .text_size(px(12.))
                         .child(
                             self.acl_entries
@@ -5122,8 +5597,8 @@ impl Prototype {
                     .gap_2()
                     .p(px(10.))
                     .border_1()
-                    .border_color(rgb(shell::BORDER))
-                    .bg(rgb(shell::PANEL))
+                    .border_color(rgb(shell::border()))
+                    .bg(rgb(shell::panel()))
                     .child(
                         div()
                             .min_w(px(160.))
@@ -5185,7 +5660,7 @@ impl Prototype {
                 .child(
                     div()
                         .text_sm()
-                        .text_color(rgb(shell::MUTED))
+                        .text_color(rgb(shell::muted()))
                         .child("用户使用 nologin shell、无家目录；删除用户不会删除家目录。"),
                 )
                 .child(
@@ -5257,7 +5732,7 @@ impl Prototype {
             .child(
                 div()
                     .text_sm()
-                    .text_color(rgb(0x5b6675))
+                    .text_color(rgb(shell::muted()))
                     .child(SHARES_DESCRIPTION),
             )
             .child(div().text_sm().child(samba))
@@ -5274,7 +5749,7 @@ impl Prototype {
             .children(self.shares_error.iter().map(|error| {
                 div()
                     .text_sm()
-                    .text_color(rgb(0x8d3b29))
+                    .text_color(rgb(shell::danger()))
                     .child(error.clone())
             }))
             .when(self.shares_loading, |page| {
@@ -5316,11 +5791,58 @@ impl Prototype {
     }
 
     fn render_network_live(&self, _cx: &mut Context<Self>) -> impl IntoElement {
-        platform::set_row_actions(vec![(
+        let mut page_actions = vec![(
             "network-reload".to_owned(),
             "刷新网络".to_owned(),
             PlatformEvent::RowAction(RowActionKind::NetworkReload),
-        )]);
+        )];
+        if self.is_admin() {
+            page_actions.push((
+                "network-candidate-dhcp".to_owned(),
+                format!("DHCP：{}", if self.candidate_dhcp { "开" } else { "关" }),
+                PlatformEvent::RowAction(RowActionKind::NetworkCandidateToggleDhcp),
+            ));
+            page_actions.push((
+                "network-candidate-preview".to_owned(),
+                "预览候选".to_owned(),
+                PlatformEvent::RowAction(RowActionKind::NetworkCandidatePreview),
+            ));
+            if let Some(preview) = &self.candidate_preview
+                && preview.blocked_reason.is_none()
+            {
+                page_actions.push((
+                    "network-candidate-apply".to_owned(),
+                    format!("确认应用 {}", preview.name),
+                    PlatformEvent::RowAction(RowActionKind::NetworkCandidateApply),
+                ));
+            }
+            if self.network_pending.is_some() {
+                for (key, label, action) in [
+                    (
+                        "network-candidate-confirm",
+                        "确认连接正常",
+                        RowActionKind::NetworkCandidateConfirm,
+                    ),
+                    (
+                        "network-candidate-rollback",
+                        "立即回滚",
+                        RowActionKind::NetworkCandidateRollback,
+                    ),
+                    (
+                        "network-transaction-refresh",
+                        "刷新事务状态",
+                        RowActionKind::NetworkTransactionRefresh,
+                    ),
+                ] {
+                    page_actions.push((
+                        key.to_owned(),
+                        label.to_owned(),
+                        PlatformEvent::RowAction(action),
+                    ));
+                }
+            }
+        }
+        platform::set_row_actions(page_actions);
 
         let mut interfaces = div().w_full().flex().flex_col().gap_2();
         if let Some(overview) = &self.network {
@@ -5328,7 +5850,7 @@ impl Prototype {
                 interfaces = interfaces.child(
                     div()
                         .text_sm()
-                        .text_color(rgb(shell::MUTED))
+                        .text_color(rgb(shell::muted()))
                         .child("未读取到网卡。"),
                 );
             }
@@ -5346,8 +5868,8 @@ impl Prototype {
                     .gap_1()
                     .p(px(12.))
                     .border_1()
-                    .border_color(rgb(shell::BORDER))
-                    .bg(rgb(shell::PANEL))
+                    .border_color(rgb(shell::border()))
+                    .bg(rgb(shell::panel()))
                     .child(
                         div()
                             .flex()
@@ -5356,7 +5878,7 @@ impl Prototype {
                             .gap_2()
                             .child(div().text_size(px(14.)).child(interface.name.clone()))
                             .child(
-                                div().text_sm().text_color(rgb(shell::MUTED)).child(
+                                div().text_sm().text_color(rgb(shell::muted())).child(
                                     interface
                                         .operstate
                                         .clone()
@@ -5364,25 +5886,35 @@ impl Prototype {
                                 ),
                             )
                             .when(interface.carrier == Some(false), |row| {
-                                row.child(div().text_sm().text_color(rgb(0x8d3b29)).child("无载波"))
+                                row.child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(rgb(shell::danger()))
+                                        .child("无载波"),
+                                )
                             }),
                     )
-                    .child(div().text_sm().text_color(rgb(shell::MUTED)).child(format!(
-                            "MAC {} · MTU {} · 速率 {} · 双工 {}",
-                            interface.mac.clone().unwrap_or_else(|| "未知".to_owned()),
-                            interface
-                                .mtu
-                                .map(|value| value.to_string())
-                                .unwrap_or_else(|| "未知".to_owned()),
-                            interface
-                                .speed_mbps
-                                .map(|value| format!("{value} Mbps"))
-                                .unwrap_or_else(|| "未知".to_owned()),
-                            interface
-                                .duplex
-                                .clone()
-                                .unwrap_or_else(|| "未知".to_owned())
-                        )));
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(shell::muted()))
+                            .child(format!(
+                                "MAC {} · MTU {} · 速率 {} · 双工 {}",
+                                interface.mac.clone().unwrap_or_else(|| "未知".to_owned()),
+                                interface
+                                    .mtu
+                                    .map(|value| value.to_string())
+                                    .unwrap_or_else(|| "未知".to_owned()),
+                                interface
+                                    .speed_mbps
+                                    .map(|value| format!("{value} Mbps"))
+                                    .unwrap_or_else(|| "未知".to_owned()),
+                                interface
+                                    .duplex
+                                    .clone()
+                                    .unwrap_or_else(|| "未知".to_owned())
+                            )),
+                    );
                 if !addresses.is_empty() {
                     card = card.child(
                         div()
@@ -5400,7 +5932,7 @@ impl Prototype {
                 routes = routes.child(
                     div()
                         .text_sm()
-                        .text_color(rgb(shell::MUTED))
+                        .text_color(rgb(shell::muted()))
                         .child("未读取到路由。"),
                 );
             }
@@ -5414,7 +5946,7 @@ impl Prototype {
                         .gap_2()
                         .p(px(8.))
                         .border_b_1()
-                        .border_color(rgb(shell::BORDER))
+                        .border_color(rgb(shell::border()))
                         .child(
                             div()
                                 .min_w(px(180.))
@@ -5423,18 +5955,28 @@ impl Prototype {
                                 .child(format!("{} {}", route.family, route.destination)),
                         )
                         .when(route.default, |row| {
-                            row.child(div().text_sm().text_color(rgb(0x216047)).child("默认"))
+                            row.child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(shell::success()))
+                                    .child("默认"),
+                            )
                         })
-                        .child(div().text_sm().text_color(rgb(shell::MUTED)).child(format!(
-                                "网关 {} · 设备 {} · 表 {} · metric {}",
-                                route.gateway.clone().unwrap_or_else(|| "-".to_owned()),
-                                route.device.clone().unwrap_or_else(|| "-".to_owned()),
-                                route.table.clone().unwrap_or_else(|| "-".to_owned()),
-                                route
-                                    .metric
-                                    .map(|value| value.to_string())
-                                    .unwrap_or_else(|| "-".to_owned())
-                            ))),
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(shell::muted()))
+                                .child(format!(
+                                    "网关 {} · 设备 {} · 表 {} · metric {}",
+                                    route.gateway.clone().unwrap_or_else(|| "-".to_owned()),
+                                    route.device.clone().unwrap_or_else(|| "-".to_owned()),
+                                    route.table.clone().unwrap_or_else(|| "-".to_owned()),
+                                    route
+                                        .metric
+                                        .map(|value| value.to_string())
+                                        .unwrap_or_else(|| "-".to_owned())
+                                )),
+                        ),
                 );
             }
         }
@@ -5458,14 +6000,19 @@ impl Prototype {
                         overview.dns.nameservers.join(", ")
                     }
                 )))
-                .child(div().text_sm().text_color(rgb(shell::MUTED)).child(format!(
-                    "搜索域 {}",
-                    if overview.dns.search.is_empty() {
-                        "未配置".to_owned()
-                    } else {
-                        overview.dns.search.join(", ")
-                    }
-                )))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(shell::muted()))
+                        .child(format!(
+                            "搜索域 {}",
+                            if overview.dns.search.is_empty() {
+                                "未配置".to_owned()
+                            } else {
+                                overview.dns.search.join(", ")
+                            }
+                        )),
+                )
         });
 
         div()
@@ -5476,7 +6023,7 @@ impl Prototype {
             .child(
                 div()
                     .text_sm()
-                    .text_color(rgb(0x5b6675))
+                    .text_color(rgb(shell::muted()))
                     .child(NETWORK_DESCRIPTION),
             )
             .child(div().flex().flex_wrap().gap_2().child(row_button(
@@ -5487,7 +6034,7 @@ impl Prototype {
             .children(self.network_error.iter().map(|error| {
                 div()
                     .text_sm()
-                    .text_color(rgb(0x8d3b29))
+                    .text_color(rgb(shell::danger()))
                     .child(error.clone())
             }))
             .when(self.network_loading, |page| {
@@ -5500,7 +6047,7 @@ impl Prototype {
             .child(match &self.network {
                 Some(overview) => div()
                     .text_sm()
-                    .text_color(rgb(shell::MUTED))
+                    .text_color(rgb(shell::muted()))
                     .child(format!(
                         "TCP 监听 {} · 已建立 {} · 总连接 {} / UDP 绑定 {} · 总条目 {}",
                         overview.connections.tcp_listen,
@@ -5512,7 +6059,7 @@ impl Prototype {
                     .into_any_element(),
                 None => div()
                     .text_sm()
-                    .text_color(rgb(shell::MUTED))
+                    .text_color(rgb(shell::muted()))
                     .child("尚未读取连接计数。")
                     .into_any_element(),
             })
@@ -5646,7 +6193,11 @@ impl Prototype {
                 match result {
                     Ok(preview) => {
                         if let Some(reason) = &preview.blocked_reason {
-                            view.candidate_error = Some(format!("安全策略拒绝：{reason}"));
+                            let message = format!("安全策略拒绝：{reason}");
+                            platform::announce(&message);
+                            view.candidate_error = Some(message);
+                        } else {
+                            platform::announce("候选预览已生成，请核对后确认应用。");
                         }
                         view.candidate_preview = Some(preview);
                     }
@@ -5686,15 +6237,15 @@ impl Prototype {
                             "候选 {} 已应用（事务 {}），请在倒计时结束前确认连接正常。",
                             applied.name, applied.transaction_id
                         );
-                        platform::announce(&message);
-                        view.candidate_note = Some(message);
+                        view.candidate_note = Some(message.clone());
+                        view.notify(NoticeLevel::Success, message, cx);
                         view.network_pending = Some(applied);
                         view.refresh_network_page(cx);
                     }
                     Err(error) => {
                         let message = format!("应用候选失败。{error}");
-                        platform::announce(&message);
-                        view.candidate_error = Some(message);
+                        view.candidate_error = Some(message.clone());
+                        view.notify(NoticeLevel::Error, message, cx);
                     }
                 }
                 cx.notify();
@@ -5793,7 +6344,7 @@ impl Prototype {
                 rows = rows.child(
                     div()
                         .text_sm()
-                        .text_color(rgb(shell::MUTED))
+                        .text_color(rgb(shell::muted()))
                         .child("配置目录中没有 .network/.link/.netdev 文件。"),
                 );
             }
@@ -5808,8 +6359,8 @@ impl Prototype {
                         .gap_2()
                         .p(px(12.))
                         .border_1()
-                        .border_color(rgb(shell::BORDER))
-                        .bg(rgb(shell::PANEL))
+                        .border_color(rgb(shell::border()))
+                        .bg(rgb(shell::panel()))
                         .child(
                             div()
                                 .min_w(px(200.))
@@ -5817,11 +6368,16 @@ impl Prototype {
                                 .text_size(px(13.))
                                 .child(format!("{} · {}", file.name, file.source)),
                         )
-                        .child(div().text_sm().text_color(rgb(shell::MUTED)).child(format!(
-                            "{} · {} 字节 · sha256 {}",
-                            file.kind, file.size_bytes, sha
-                        )))
-                        .child(div().text_sm().text_color(rgb(shell::MUTED)).child(
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(shell::muted()))
+                                .child(format!(
+                                    "{} · {} 字节 · sha256 {}",
+                                    file.kind, file.size_bytes, sha
+                                )),
+                        )
+                        .child(div().text_sm().text_color(rgb(shell::muted())).child(
                             if file.sections.is_empty() {
                                 "无段落信息".to_owned()
                             } else {
@@ -5829,7 +6385,12 @@ impl Prototype {
                             },
                         ))
                         .when(!file.applyable, |row| {
-                            row.child(div().text_sm().text_color(rgb(0x8d3b29)).child("不可应用"))
+                            row.child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(shell::danger()))
+                                    .child("不可应用"),
+                            )
                         }),
                 );
             }
@@ -5838,7 +6399,7 @@ impl Prototype {
             rows = rows.child(
                 div()
                     .text_sm()
-                    .text_color(rgb(0x8d3b29))
+                    .text_color(rgb(shell::danger()))
                     .child(error.clone()),
             );
         }
@@ -5855,7 +6416,7 @@ impl Prototype {
                 rows = rows.child(
                     div()
                         .text_sm()
-                        .text_color(rgb(shell::MUTED))
+                        .text_color(rgb(shell::muted()))
                         .child("nftables 规则集为空。"),
                 );
             }
@@ -5863,7 +6424,7 @@ impl Prototype {
                 rows = rows.child(
                     div()
                         .text_sm()
-                        .text_color(rgb(0x8d3b29))
+                        .text_color(rgb(shell::danger()))
                         .child("规则集超过展示上限，结果已裁剪。"),
                 );
             }
@@ -5875,23 +6436,28 @@ impl Prototype {
                     .gap_1()
                     .p(px(12.))
                     .border_1()
-                    .border_color(rgb(shell::BORDER))
-                    .bg(rgb(shell::PANEL))
+                    .border_color(rgb(shell::border()))
+                    .bg(rgb(shell::panel()))
                     .child(
                         div()
                             .text_size(px(13.))
                             .child(format!("{} {}", table.family, table.name)),
                     )
-                    .child(div().text_sm().text_color(rgb(shell::MUTED)).child(format!(
-                        "链 {} · 规则 {} · 集合 {} · 映射 {}",
-                        table.chains.len(),
-                        table.rule_count,
-                        table.set_count,
-                        table.map_count
-                    )));
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(shell::muted()))
+                            .child(format!(
+                                "链 {} · 规则 {} · 集合 {} · 映射 {}",
+                                table.chains.len(),
+                                table.rule_count,
+                                table.set_count,
+                                table.map_count
+                            )),
+                    );
                 for chain in table.chains.iter().take(8) {
-                    card =
-                        card.child(div().text_sm().text_color(rgb(shell::MUTED)).child(format!(
+                    card = card.child(div().text_sm().text_color(rgb(shell::muted())).child(
+                        format!(
                             "{}：规则 {}{}{}",
                             chain.name,
                             chain.rule_count,
@@ -5905,7 +6471,8 @@ impl Prototype {
                                 .as_ref()
                                 .map(|hook| format!(" · 钩子 {hook}"))
                                 .unwrap_or_default()
-                        )));
+                        ),
+                    ));
                 }
                 rows = rows.child(card);
             }
@@ -5914,7 +6481,7 @@ impl Prototype {
             rows = rows.child(
                 div()
                     .text_sm()
-                    .text_color(rgb(0x8d3b29))
+                    .text_color(rgb(shell::danger()))
                     .child(error.clone()),
             );
         }
@@ -5935,7 +6502,7 @@ impl Prototype {
             rows = rows.child(
                 div()
                     .text_sm()
-                    .text_color(rgb(0x8d3b29))
+                    .text_color(rgb(shell::danger()))
                     .child(error.clone()),
             );
         }
@@ -5953,9 +6520,9 @@ impl Prototype {
             .gap_2()
             .p(px(12.))
             .border_1()
-            .border_color(rgb(shell::BORDER))
-            .bg(rgb(shell::PANEL))
-            .child(div().text_sm().text_color(rgb(shell::MUTED)).child(
+            .border_color(rgb(shell::border()))
+            .bg(rgb(shell::panel()))
+            .child(div().text_sm().text_color(rgb(shell::muted())).child(
                 "候选配置只允许 .network 文件；应用后必须在 120 秒内确认，否则系统自动恢复旧配置。\
                          承载管理会话、默认路由或 loopback 的接口会被拒绝。",
             ))
@@ -5992,7 +6559,7 @@ impl Prototype {
             panel = panel.child(
                 div()
                     .text_sm()
-                    .text_color(rgb(0x216047))
+                    .text_color(rgb(shell::success()))
                     .child(note.clone()),
             );
         }
@@ -6000,7 +6567,7 @@ impl Prototype {
             panel = panel.child(
                 div()
                     .text_sm()
-                    .text_color(rgb(0x8d3b29))
+                    .text_color(rgb(shell::danger()))
                     .child(error.clone()),
             );
         }
@@ -6015,28 +6582,33 @@ impl Prototype {
                 .gap_1()
                 .p(px(12.))
                 .border_1()
-                .border_color(rgb(shell::BORDER))
-                .bg(gpui::white())
+                .border_color(rgb(shell::border()))
+                .bg(rgb(shell::panel()))
                 .child(
                     div()
                         .text_size(px(13.))
                         .child(format!("预览：{}", preview.name)),
                 )
-                .child(div().text_sm().text_color(rgb(shell::MUTED)).child(format!(
-                    "接口 {} · 地址 {} · DHCP {}",
-                    preview.match_names.join(", "),
-                    if preview.addresses.is_empty() {
-                        "无".to_owned()
-                    } else {
-                        preview.addresses.join(", ")
-                    },
-                    if preview.dhcp { "开" } else { "关" }
-                )));
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(shell::muted()))
+                        .child(format!(
+                            "接口 {} · 地址 {} · DHCP {}",
+                            preview.match_names.join(", "),
+                            if preview.addresses.is_empty() {
+                                "无".to_owned()
+                            } else {
+                                preview.addresses.join(", ")
+                            },
+                            if preview.dhcp { "开" } else { "关" }
+                        )),
+                );
             if let Some(reason) = &preview.blocked_reason {
                 card = card.child(
                     div()
                         .text_sm()
-                        .text_color(rgb(0x8d3b29))
+                        .text_color(rgb(shell::danger()))
                         .child(format!("禁止应用：{reason}")),
                 );
             }
@@ -6044,7 +6616,7 @@ impl Prototype {
                 card = card.child(
                     div()
                         .text_sm()
-                        .text_color(rgb(0x8a6a1f))
+                        .text_color(rgb(shell::warning()))
                         .child(warning.clone()),
                 );
             }
@@ -6068,8 +6640,8 @@ impl Prototype {
                     .gap_2()
                     .p(px(12.))
                     .border_1()
-                    .border_color(rgb(0x8a6a1f))
-                    .bg(rgb(0xfff7e0))
+                    .border_color(rgb(shell::warning()))
+                    .bg(rgb(shell::warning_soft()))
                     .child(div().text_size(px(13.)).child(format!(
                         "事务 {} · {} · 自动回滚剩余约 {} 秒",
                         pending.transaction_id, pending.name, remaining

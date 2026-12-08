@@ -284,6 +284,7 @@ pub fn router_with_options(
         .route("/system/metrics", get(metrics::current))
         .route("/system/metrics/events", get(metrics::events))
         .route("/system/services/{unit}", get(system::service_status))
+        .route("/system/logs", get(system::logs))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             access::require_session,
@@ -434,6 +435,7 @@ async fn health(State(state): State<ApiState>) -> Result<Json<HealthResponse>, A
         shares::logs,
         metrics::events,
         system::service_status,
+        system::logs,
     ),
     components(
         schemas(
@@ -491,6 +493,7 @@ async fn health(State(state): State<ApiState>) -> Result<Json<HealthResponse>, A
             nas_protocol::NetworkConfigRollbackResponse,
             nas_protocol::NetworkTransactionResponse,
             nas_protocol::NetworkTransactionPhase,
+            nas_protocol::SystemLogsResponse,
             nas_protocol::SharesResponse,
             nas_protocol::LinuxUserStatus,
             nas_protocol::LinuxUsersResponse,
@@ -2295,6 +2298,43 @@ mod tests {
         assert_eq!(
             send(&app, request).await.status(),
             StatusCode::SERVICE_UNAVAILABLE
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn system_logs_require_admin_and_whitelisted_unit()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (app, _database) = app().await?;
+        assert_eq!(
+            send(
+                &app,
+                Request::get(nas_protocol::SYSTEM_LOGS_PATH).body(Body::empty())?
+            )
+            .await
+            .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let cookie = session_cookie(&send(&app, bootstrap_request("admin", ADMIN_PASSWORD)).await);
+        let request = Request::get(format!(
+            "{}?unit=nasd.service",
+            nas_protocol::SYSTEM_LOGS_PATH
+        ))
+        .header(header::COOKIE, &cookie)
+        .body(Body::empty())?;
+        assert_eq!(
+            send(&app, request).await.status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        let request = Request::get(format!(
+            "{}?unit=sshd.service",
+            nas_protocol::SYSTEM_LOGS_PATH
+        ))
+        .header(header::COOKIE, &cookie)
+        .body(Body::empty())?;
+        assert_eq!(
+            send(&app, request).await.status(),
+            StatusCode::UNPROCESSABLE_ENTITY
         );
         Ok(())
     }

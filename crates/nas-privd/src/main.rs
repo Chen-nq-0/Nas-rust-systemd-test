@@ -34,6 +34,8 @@ const SMARTCTL: &str = "/usr/bin/smartctl";
 const MOUNT: &str = "/usr/bin/mount";
 const UMOUNT: &str = "/usr/bin/umount";
 const MOUNTS: &str = "/proc/self/mounts";
+const JOURNALCTL: &str = "/usr/bin/journalctl";
+const LOG_LINES: usize = 200;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const SMART_TIMEOUT: Duration = Duration::from_secs(10);
 const MOUNT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -292,6 +294,7 @@ async fn handle_request(request: PrivdRequest) -> PrivdResponse {
         PrivdRequest::SetShareAcl { path, entry } => {
             samba_config::share_acl(&path, Some(entry)).await
         }
+        PrivdRequest::ServiceLogs { unit } => service_logs(&unit).await,
         PrivdRequest::FirewallRuleset => match firewall::ruleset().await {
             Ok((tables, rule_count, truncated)) => PrivdResponse::FirewallRuleset {
                 tables,
@@ -361,6 +364,55 @@ async fn handle_request(request: PrivdRequest) -> PrivdResponse {
                 },
             }
         }
+    }
+}
+
+/// 只读白名单服务的运行日志；固定参数、固定行数，按最新在前返回。
+async fn service_logs(unit: &str) -> PrivdResponse {
+    if !nas_protocol::SYSTEM_LOG_UNITS.contains(&unit) {
+        return PrivdResponse::Error {
+            code: PrivdErrorCode::InvalidRequest,
+            message: "只允许读取 nasd.service 与 nas-privd.service 的日志。".to_owned(),
+        };
+    }
+    let lines_arg = LOG_LINES.to_string();
+    let output = match run_command(
+        JOURNALCTL,
+        &[
+            "-u",
+            unit,
+            "-n",
+            &lines_arg,
+            "--no-pager",
+            "--output=short-iso",
+        ],
+        None,
+    )
+    .await
+    {
+        Ok(output) => output,
+        Err(error) => {
+            tracing::warn!(error, unit, "journalctl 执行失败");
+            return operation_failed(format!("journalctl 执行失败：{error}"));
+        }
+    };
+    if !output.success {
+        return operation_failed(format!(
+            "journalctl 返回失败：{}",
+            output.stderr.lines().next().unwrap_or("")
+        ));
+    }
+    let mut lines: Vec<String> = output
+        .stdout
+        .lines()
+        .map(|line| line.chars().take(400).collect())
+        .collect();
+    lines.reverse();
+    lines.truncate(LOG_LINES);
+    PrivdResponse::ServiceLogs {
+        unit: unit.to_owned(),
+        lines,
+        truncated: output.stdout.len() >= 60 * 1024,
     }
 }
 

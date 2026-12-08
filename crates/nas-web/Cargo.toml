@@ -20,5 +20,5 @@ unicode-segmentation = "1"
 web-sys = { version = "0.3", features = [
     "AbortSignal", "Document", "DataTransfer", "DragEvent", "Element", "Event", "EventSource", "EventTarget", "File", "FileList", "Headers",
     "HtmlAnchorElement", "HtmlInputElement", "HtmlTextAreaElement", "Location", "MessageEvent", "Node", "RequestCredentials", "RequestInit", "RequestMode",
-    "Response", "Window", "console",
+    "Response", "Window", "Storage", "MediaQueryList", "console",
 ] }

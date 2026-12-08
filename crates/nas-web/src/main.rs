@@ -10,6 +10,8 @@ mod input;
 mod platform;
 #[cfg(target_arch = "wasm32")]
 mod shell;
+#[cfg(target_arch = "wasm32")]
+mod theme;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() {

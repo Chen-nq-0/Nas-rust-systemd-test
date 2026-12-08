@@ -11,6 +11,7 @@ pub(crate) mod files_api;
 mod health;
 mod http;
 mod jobs;
+pub(crate) mod logs_api;
 mod metrics;
 pub(crate) mod network_api;
 mod routing;
@@ -172,6 +173,13 @@ pub(crate) enum RowActionKind {
     NetworkCandidateConfirm,
     NetworkCandidateRollback,
     NetworkTransactionRefresh,
+    CycleTheme,
+    CycleMotion,
+    ToggleNotifications,
+    ClearNotifications,
+    JobsFilterCycle,
+    AuditToggleFailed,
+    LoadLogs(String),
 }
 
 pub(crate) fn events_sender() -> async_channel::Sender<PlatformEvent> {
@@ -191,6 +199,48 @@ fn events() -> (
 
 pub(crate) fn events_receiver() -> async_channel::Receiver<PlatformEvent> {
     events().1
+}
+
+/// 读取 localStorage；隐私模式下不可用时返回 None。
+pub(crate) fn storage_get(key: &str) -> Option<String> {
+    web_sys::window()?
+        .local_storage()
+        .ok()??
+        .get_item(key)
+        .ok()?
+}
+
+/// 写入 localStorage；失败时静默（主题偏好不是关键数据）。
+pub(crate) fn storage_set(key: &str, value: &str) {
+    if let Some(storage) =
+        web_sys::window().and_then(|window| window.local_storage().ok().flatten())
+    {
+        let _ = storage.set_item(key, value);
+    }
+}
+
+pub(crate) fn prefers_dark() -> bool {
+    web_sys::window()
+        .and_then(|window| {
+            window
+                .match_media("(prefers-color-scheme: dark)")
+                .ok()
+                .flatten()
+        })
+        .map(|query| query.matches())
+        .unwrap_or(false)
+}
+
+pub(crate) fn prefers_reduced_motion() -> bool {
+    web_sys::window()
+        .and_then(|window| {
+            window
+                .match_media("(prefers-reduced-motion: reduce)")
+                .ok()
+                .flatten()
+        })
+        .map(|query| query.matches())
+        .unwrap_or(false)
 }
 
 /// 浏览器当前 Unix 秒，用于展示回滚倒计时。

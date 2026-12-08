@@ -21,6 +21,9 @@ pub const JOBS_PATH: &str = "/api/v1/jobs";
 pub const EVENTS_PATH: &str = "/api/v1/events";
 pub const JOB_KIND_DATABASE_OPTIMIZE: &str = "database.optimize";
 pub const SYSTEM_SERVICES_PATH: &str = "/api/v1/system/services";
+pub const SYSTEM_LOGS_PATH: &str = "/api/v1/system/logs";
+/// 允许读取运行日志的白名单 unit。
+pub const SYSTEM_LOG_UNITS: [&str; 2] = ["nasd.service", "nas-privd.service"];
 pub const STORAGE_DISKS_PATH: &str = "/api/v1/storage/disks";
 pub const STORAGE_MOUNTS_PATH: &str = "/api/v1/storage/mounts";
 pub const LINUX_USERS_PATH: &str = "/api/v1/linux-users";
@@ -560,6 +563,16 @@ pub struct SetShareAclRequest {
     pub name: String,
     /// 权限为 `rwx` 形式。空值表示移除该条目。
     pub permissions: Option<String>,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SystemLogsResponse {
+    pub unit: String,
+    /// 按时间倒序（最新在前）。
+    pub lines: Vec<String>,
+    pub truncated: bool,
+    pub collected_at: i64,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]

@@ -6,7 +6,7 @@ use gpui::{Bounds, Pixels};
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Element, HtmlElement};
 
-use super::{PlatformEvent, document, listen};
+use super::{PlatformEvent, RowActionKind, document, listen};
 
 thread_local! {
     static TEXT_INPUT_LABEL: RefCell<Option<String>> = const { RefCell::new(None) };
@@ -53,6 +53,7 @@ pub(crate) fn install_accessibility(
     canvas.set_attribute("aria-hidden", "true")?;
     input.set_id("nas-ime");
     input.set_attribute("aria-label", "中文输入测试")?;
+    let shell_sender = sender.clone();
     let input_sender = sender.clone();
     listen(input.as_ref(), "focus", move |_| {
         if let Err(error) = input_sender.try_send(PlatformEvent::FocusTextField) {
@@ -72,6 +73,34 @@ pub(crate) fn install_accessibility(
         link.set_attribute("href", &format!("#{path}"))?;
         add_control_label(&link, label)?;
         nav.append_child(&link)?;
+    }
+
+    for (id, label, event) in [
+        (
+            "nas-shell-theme",
+            "切换主题",
+            PlatformEvent::RowAction(RowActionKind::CycleTheme),
+        ),
+        (
+            "nas-shell-motion",
+            "切换动效偏好",
+            PlatformEvent::RowAction(RowActionKind::CycleMotion),
+        ),
+        (
+            "nas-shell-notifications",
+            "打开通知中心",
+            PlatformEvent::RowAction(RowActionKind::ToggleNotifications),
+        ),
+    ] {
+        let button = element("button", id)?;
+        button.set_attribute("type", "button")?;
+        button.set_attribute("class", "nas-visually-hidden")?;
+        add_control_label(&button, label)?;
+        let sender = shell_sender.clone();
+        listen(button.as_ref(), "click", move |_| {
+            let _ = sender.try_send(event.clone());
+        })?;
+        nav.append_child(&button)?;
     }
 
     let row_container = element("div", "nas-row-actions")?;
@@ -101,6 +130,11 @@ pub(crate) fn install_accessibility(
         "nas-box-files-dir",
         "nas-box-files-name",
         "nas-box-files-target",
+        "nas-box-network-candidate-name",
+        "nas-box-network-candidate-match",
+        "nas-box-network-candidate-address",
+        "nas-box-network-candidate-gateway",
+        "nas-box-network-candidate-dns",
         "nas-account-password-submit",
         "nas-account-revoke-others",
         "nas-jobs-refresh",

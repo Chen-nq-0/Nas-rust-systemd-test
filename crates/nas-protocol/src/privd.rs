@@ -86,6 +86,10 @@ pub enum PrivdRequest {
     },
     /// 只读读取 nftables 规则集摘要，固定参数 `/usr/bin/nft -j list ruleset`。
     FirewallRuleset,
+    /// 只读读取白名单服务的最近运行日志（journalctl，固定参数）。
+    ServiceLogs {
+        unit: String,
+    },
     /// 校验候选文件与受保护接口，不写磁盘。
     NetworkConfigCheck {
         name: String,
@@ -172,6 +176,11 @@ pub enum PrivdResponse {
     FirewallRuleset {
         tables: Vec<FirewallTable>,
         rule_count: u32,
+        truncated: bool,
+    },
+    ServiceLogs {
+        unit: String,
+        lines: Vec<String>,
         truncated: bool,
     },
     NetworkConfigChecked {
@@ -345,6 +354,9 @@ mod tests {
             },
             PrivdRequest::SambaStatus,
             PrivdRequest::FirewallRuleset,
+            PrivdRequest::ServiceLogs {
+                unit: "nasd.service".to_owned(),
+            },
             PrivdRequest::NetworkConfigCheck {
                 name: "20-wired.network".to_owned(),
                 content: "[Match]\nName=en*\n".to_owned(),
@@ -406,6 +418,11 @@ mod tests {
             PrivdResponse::FirewallRuleset {
                 tables: Vec::new(),
                 rule_count: 0,
+                truncated: false,
+            },
+            PrivdResponse::ServiceLogs {
+                unit: "nasd.service".to_owned(),
+                lines: vec!["line".to_owned()],
                 truncated: false,
             },
             PrivdResponse::NetworkConfigChecked {

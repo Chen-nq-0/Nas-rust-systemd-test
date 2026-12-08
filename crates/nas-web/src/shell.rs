@@ -2,11 +2,53 @@
 
 use gpui::{Font, FontFallbacks, Window, div, prelude::*, px, rgb};
 
-use crate::platform::ServerStatus;
+use crate::{platform::ServerStatus, theme};
 
-pub(super) const PANEL: u32 = 0xffffff;
-pub(super) const BORDER: u32 = 0xdce3ed;
-pub(super) const MUTED: u32 = 0x4f5f75;
+pub(super) fn panel() -> u32 {
+    theme::palette().panel
+}
+pub(super) fn border() -> u32 {
+    theme::palette().border
+}
+pub(super) fn muted() -> u32 {
+    theme::palette().muted
+}
+pub(super) fn text() -> u32 {
+    theme::palette().text
+}
+pub(super) fn bg() -> u32 {
+    theme::palette().bg
+}
+pub(super) fn success() -> u32 {
+    theme::palette().success
+}
+pub(super) fn danger() -> u32 {
+    theme::palette().danger
+}
+pub(super) fn warning() -> u32 {
+    theme::palette().warning
+}
+pub(super) fn accent() -> u32 {
+    theme::palette().accent
+}
+pub(super) fn subtle() -> u32 {
+    theme::palette().subtle
+}
+pub(super) fn border_strong() -> u32 {
+    theme::palette().border_strong
+}
+pub(super) fn accent_soft() -> u32 {
+    theme::palette().accent_soft
+}
+pub(super) fn accent_soft_border() -> u32 {
+    theme::palette().accent_soft_border
+}
+pub(super) fn warning_soft() -> u32 {
+    theme::palette().warning_soft
+}
+pub(super) fn danger_soft() -> u32 {
+    theme::palette().danger_soft
+}
 
 pub(super) fn compact(window: &Window) -> bool {
     window.viewport_size().width < px(720.)
@@ -21,9 +63,9 @@ pub(super) fn layout(
 ) -> impl IntoElement {
     let compact = compact(window);
     let status_color = match status {
-        ServerStatus::Ready(_) => 0x216047,
-        ServerStatus::Unavailable => 0x8d3b29,
-        _ => MUTED,
+        ServerStatus::Ready(_) => success(),
+        ServerStatus::Unavailable => danger(),
+        _ => muted(),
     };
     let sidebar = div()
         .flex()
@@ -31,8 +73,8 @@ pub(super) fn layout(
         .flex_none()
         .gap_4()
         .p(px(16.))
-        .bg(rgb(PANEL))
-        .border_color(rgb(BORDER))
+        .bg(rgb(panel()))
+        .border_color(rgb(border()))
         .when(compact, |sidebar| sidebar.w_full().border_b_1())
         .when(!compact, |sidebar| sidebar.w(px(192.)).border_r_1())
         .child(div().text_size(px(22.)).child("Rust NAS"))
@@ -53,7 +95,7 @@ pub(super) fn layout(
                 .gap_2()
                 .pb(px(16.))
                 .border_b_1()
-                .border_color(rgb(BORDER))
+                .border_color(rgb(border()))
                 .child(div().text_size(px(28.)).child(title))
                 .child(
                     div()
@@ -67,8 +109,8 @@ pub(super) fn layout(
         .id("prototype")
         .size_full()
         .overflow_y_scroll()
-        .bg(rgb(0xf5f7fa))
-        .text_color(rgb(0x192230))
+        .bg(rgb(bg()))
+        .text_color(rgb(text()))
         .font(Font {
             family: "IBM Plex Sans".into(),
             fallbacks: Some(FontFallbacks::from_fonts(vec!["Noto Sans SC".to_owned()])),

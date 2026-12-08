@@ -4,10 +4,10 @@ use std::{path::Path, time::Duration};
 
 use axum::{
     Extension, Json,
-    extract::{Path as UrlPath, State},
+    extract::{Path as UrlPath, Query, State},
 };
 use nas_protocol::{
-    KeyServiceMetrics, KeyServiceState, ServiceStatusResponse, UserSummary,
+    KeyServiceMetrics, KeyServiceState, ServiceStatusResponse, SystemLogsResponse, UserSummary,
     privd::{
         PRIVD_MAX_FRAME, PrivdErrorCode, PrivdRequest, PrivdResponse, decode_frame, encode_frame,
         valid_unit_name,
@@ -20,9 +20,70 @@ use tokio::{
     time::Instant,
 };
 
+use serde::Deserialize;
+
 use crate::{ApiState, error::ApiError};
 
 const PRIVD_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Deserialize)]
+pub(crate) struct LogsQuery {
+    unit: Option<String>,
+}
+
+#[utoipa::path(
+    get,
+    path = nas_protocol::SYSTEM_LOGS_PATH,
+    security(("cookieAuth" = [])),
+    params(("unit" = Option<String>, Query, description = "nasd.service 或 nas-privd.service")),
+    responses(
+        (status = 200, description = "最近运行日志", body = SystemLogsResponse),
+        (status = 401, description = "尚未登录", body = nas_protocol::ErrorResponse),
+        (status = 403, description = "需要管理员权限或 unit 不在白名单", body = nas_protocol::ErrorResponse),
+        (status = 503, description = "特权助手不可用", body = nas_protocol::ErrorResponse),
+    )
+)]
+pub(crate) async fn logs(
+    State(state): State<ApiState>,
+    Extension(current): Extension<UserSummary>,
+    Query(query): Query<LogsQuery>,
+) -> Result<Json<SystemLogsResponse>, ApiError> {
+    crate::access::require_admin(&current)?;
+    let unit = query.unit.unwrap_or_else(|| "nasd.service".to_owned());
+    if !nas_protocol::SYSTEM_LOG_UNITS.contains(&unit.as_str()) {
+        return Err(ApiError::validation(
+            "只允许读取 nasd.service 与 nas-privd.service 的日志。",
+        ));
+    }
+    let Some(socket) = &state.privd_socket else {
+        return Err(ApiError::PrivdUnavailable);
+    };
+    let response = query_privd(socket, &PrivdRequest::ServiceLogs { unit: unit.clone() }).await?;
+    match response {
+        PrivdResponse::ServiceLogs {
+            unit,
+            lines,
+            truncated,
+        } => Ok(Json(SystemLogsResponse {
+            unit,
+            lines,
+            truncated,
+            collected_at: crate::auth::session::unix_now(),
+        })),
+        PrivdResponse::Error { code, message } => Err(map_privd_error(code, message)),
+        other => {
+            tracing::warn!(?other, "特权助手返回了不匹配的日志响应");
+            Err(ApiError::PrivdUnavailable)
+        }
+    }
+}
+
+async fn query_privd(socket: &Path, request: &PrivdRequest) -> Result<PrivdResponse, ApiError> {
+    query(socket, request).await.map_err(|error| {
+        tracing::warn!(error, "特权助手日志请求失败");
+        ApiError::PrivdUnavailable
+    })
+}
 
 #[utoipa::path(
     get,

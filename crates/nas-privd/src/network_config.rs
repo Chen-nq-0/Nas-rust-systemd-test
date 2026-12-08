@@ -276,7 +276,14 @@ pub async fn apply(
     let paths = Paths::detect();
     ensure_dir(&paths.backup_dir).map_err(NetError::Failed)?;
     ensure_dir(&paths.state_dir).map_err(NetError::Failed)?;
-    ensure_dir(&paths.config_dir).map_err(NetError::Failed)?;
+    // 配置目录可能已存在（生产为 /etc/systemd/network）。不能收紧其权限，
+    // 否则以 systemd-network 身份读取配置的 networkd 会失去访问权限。
+    fs::create_dir_all(&paths.config_dir).map_err(|error| {
+        NetError::Failed(format!(
+            "无法创建配置目录 {}：{error}",
+            paths.config_dir.display()
+        ))
+    })?;
 
     let target = paths.config_dir.join(name);
     if let Ok(metadata) = fs::symlink_metadata(&target) {
@@ -351,8 +358,8 @@ pub async fn apply(
         Err(reason) => {
             let restored = restore(&paths, &transaction);
             if restored.is_ok() {
-                // 恢复后必须让 networkd 重新读取旧配置。
-                let _ = paths.reload().await;
+                // 恢复后必须让 networkd 重新读取旧配置并重建接口。
+                let _ = reload_and_reconfigure(&paths, &transaction.interfaces).await;
             }
             match restored {
                 Ok(()) => {
@@ -527,7 +534,7 @@ async fn restore_and_reload(
     detail: &str,
 ) -> Result<(), NetError> {
     let restored = restore(paths, transaction);
-    let reloaded = paths.reload().await;
+    let reloaded = reload_and_reconfigure(paths, &transaction.interfaces).await;
     match (restored, reloaded) {
         (Ok(()), Ok(())) => {
             transaction.phase = NetworkTransactionPhase::RolledBack;
@@ -737,6 +744,17 @@ fn restore(paths: &Paths, transaction: &Transaction) -> Result<(), String> {
             Err(error) => Err(format!("无法删除候选文件：{error}")),
         }
     }
+}
+
+/// networkctl reload 只重新读取配置；已经存在的接口需要 reconfigure 才会按新配置重建。
+async fn reload_and_reconfigure(paths: &Paths, interfaces: &[String]) -> Result<(), String> {
+    paths.reload().await?;
+    for interface in interfaces {
+        if let Err(error) = paths.reconfigure(interface).await {
+            tracing::warn!(interface, error, "恢复旧配置后 reconfigure 失败");
+        }
+    }
+    Ok(())
 }
 
 async fn start_rollback_timer(paths: &Paths, transaction: &Transaction) -> Result<(), String> {
