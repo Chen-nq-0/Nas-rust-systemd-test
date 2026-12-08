@@ -123,6 +123,16 @@ pub(crate) enum RowActionKind {
     FilesRestore(String),
     FilesPurge(String),
     FilesCancelUpload,
+    StorageReload,
+    StorageSmart(String),
+    StoragePrefill(String),
+    StorageCycleFilesystem,
+    StorageMountAsk,
+    StorageMountConfirm,
+    StorageMountCancel,
+    StorageUnmountAsk(String),
+    StorageUnmountConfirm,
+    StorageUnmountCancel,
 }
 
 pub(crate) fn events_sender() -> async_channel::Sender<PlatformEvent> {

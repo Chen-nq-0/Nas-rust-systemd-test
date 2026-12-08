@@ -32,6 +32,8 @@ install -d -m 0755 "$bin_dir" "$web_dir" "$config_dir"
 # 文件中心共享根目录：属主为 nasd，权限 0750，仅供服务与管理员访问。
 files_root=/data/files
 install -d -m 0750 -o nasd -g nasd "$files_root"
+# 受控挂载根目录：nas-privd 只允许在这里创建挂载点与执行挂载。
+install -d -m 0755 /data/mnt
 install -m 0755 "$project/target/release/nasd" "$project/target/release/nas-privd" "$bin_dir/"
 rm -rf "${web_dir:?}"/*
 cp -a "$project/crates/nas-web/dist/." "$web_dir/"

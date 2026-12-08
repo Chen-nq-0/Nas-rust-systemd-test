@@ -7,9 +7,9 @@ use gpui::{
 use wasm_bindgen::prelude::wasm_bindgen;
 
 use nas_protocol::{
-    AuditEventSummary, AuditOutcome, FileEntry, FileKind, JobState, JobSummary, ListOrder,
-    ListSort, PreviewKind, PreviewResponse, SessionInfo, SystemMetricsResponse, TrashEntry,
-    UserRole, UserSummary,
+    AuditEventSummary, AuditOutcome, DiskInfo, FileEntry, FileKind, JobState, JobSummary,
+    ListOrder, ListSort, MountRequest, PreviewKind, PreviewResponse, SessionInfo, SmartHealth,
+    SystemMetricsResponse, TrashEntry, UserRole, UserSummary,
 };
 
 use crate::dashboard::{self, MetricHistory};
@@ -19,12 +19,14 @@ use crate::input::{
 };
 use crate::platform::{
     self, AuthProbe, PlatformEvent, RowActionKind, SelectedFile, ServerStatus, files_api,
+    storage_api,
 };
 use crate::shell;
 
 const OVERVIEW_DESCRIPTION: &str = "中文渲染验证：你好，世界。文件、存储、共享、网络。";
 const FILES_DESCRIPTION: &str = "选择或拖放一个文件，再上传到同源测试服务。上限 1 MiB。";
-const STORAGE_DESCRIPTION: &str = "存储中心将在 M5 提供。";
+const STORAGE_DESCRIPTION: &str = "存储中心：磁盘、分区、文件系统、UUID、挂载点与 SMART 健康。受控挂载只允许写入 /data/mnt/<名称>。";
+const MOUNT_FILESYSTEMS: [&str; 5] = ["xfs", "ext4", "btrfs", "vfat", "exfat"];
 const TASKS_DESCRIPTION: &str =
     "任务由主服务真实执行；列表通过 SSE 实时更新，断线后自动重连并重新同步。";
 const CONNECTION_FAILURE: &str = "无法读取主服务状态，请刷新页面重试。";
@@ -55,6 +57,14 @@ impl MetricsConnection {
             Self::Closed => ("指标连接已关闭，请刷新", 0x8d3b29),
         }
     }
+}
+
+/// 待确认的挂载草稿：确认按钮点击后再调用后端。
+#[derive(Clone, PartialEq, Eq)]
+struct MountDraft {
+    device: String,
+    mount_point: String,
+    filesystem: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -205,6 +215,17 @@ struct Prototype {
     new_dir_field: Entity<TextField>,
     rename_field: Entity<TextField>,
     target_field: Entity<TextField>,
+    storage_disks: Vec<DiskInfo>,
+    storage_loading: bool,
+    storage_error: Option<String>,
+    storage_note: Option<String>,
+    storage_smart: Option<SmartHealth>,
+    storage_smart_loading: Option<String>,
+    storage_mount: Option<MountDraft>,
+    storage_unmount: Option<String>,
+    mount_filesystem: &'static str,
+    mount_device_field: Entity<TextField>,
+    mount_name_field: Entity<TextField>,
     metrics_loading: bool,
     metrics_request_id: u64,
     metrics_stream: Option<platform::MetricsSubscription>,
@@ -223,6 +244,8 @@ struct Fields {
     new_confirm: Entity<TextField>,
     new_username: Entity<TextField>,
     new_user_password: Entity<TextField>,
+    mount_device: Entity<TextField>,
+    mount_name: Entity<TextField>,
 }
 
 impl Prototype {
@@ -237,6 +260,8 @@ impl Prototype {
             new_confirm: new_confirm_field,
             new_username: new_username_field,
             new_user_password: new_user_password_field,
+            mount_device: mount_device_field,
+            mount_name: mount_name_field,
         } = fields;
         let receiver = platform::events_receiver();
         cx.spawn_in(window, async move |this, cx| {
@@ -434,6 +459,17 @@ impl Prototype {
                     cx,
                 )
             }),
+            storage_disks: Vec::new(),
+            storage_loading: false,
+            storage_error: None,
+            storage_note: None,
+            storage_smart: None,
+            storage_smart_loading: None,
+            storage_mount: None,
+            storage_unmount: None,
+            mount_filesystem: MOUNT_FILESYSTEMS[0],
+            mount_device_field,
+            mount_name_field,
             metrics_loading: false,
             metrics_request_id: 0,
             metrics_stream: None,
@@ -465,6 +501,9 @@ impl Prototype {
             }
             if route == Route::Files && matches!(self.auth, AuthState::SignedIn(_)) {
                 self.refresh_files(1, cx);
+            }
+            if route == Route::Storage && matches!(self.auth, AuthState::SignedIn(_)) {
+                self.refresh_storage(cx);
             }
             self.sync_accessible_page();
             cx.notify();
@@ -889,6 +928,25 @@ impl Prototype {
             RowActionKind::CreateUser => self.submit_new_user(cx),
             RowActionKind::PruneAudit => self.prune_audit(cx),
             RowActionKind::RefreshMetrics => self.refresh_metrics(cx),
+            RowActionKind::StorageReload => self.refresh_storage(cx),
+            RowActionKind::StorageSmart(device) => self.storage_query_smart(device, cx),
+            RowActionKind::StoragePrefill(device) => self.storage_prefill(device, cx),
+            RowActionKind::StorageCycleFilesystem => {
+                let index = MOUNT_FILESYSTEMS
+                    .iter()
+                    .position(|filesystem| *filesystem == self.mount_filesystem)
+                    .unwrap_or(0);
+                self.mount_filesystem = MOUNT_FILESYSTEMS[(index + 1) % MOUNT_FILESYSTEMS.len()];
+                cx.notify();
+            }
+            RowActionKind::StorageMountAsk => self.storage_ask_mount(cx),
+            RowActionKind::StorageMountConfirm => self.storage_confirm_mount(cx),
+            RowActionKind::StorageMountCancel => self.storage_cancel_mount(cx),
+            RowActionKind::StorageUnmountAsk(mount_point) => {
+                self.storage_ask_unmount(mount_point, cx)
+            }
+            RowActionKind::StorageUnmountConfirm => self.storage_confirm_unmount(cx),
+            RowActionKind::StorageUnmountCancel => self.storage_cancel_unmount(cx),
             RowActionKind::FilesReload => self.refresh_files(1, cx),
             RowActionKind::FilesUp => {
                 self.files_path = self
@@ -2398,7 +2456,7 @@ impl Render for Prototype {
             (Route::Overview, ServerStatus::Checking) => div().into_any_element(),
             (Route::Files, ServerStatus::Fixture) => self.render_files(cx).into_any_element(),
             (Route::Files, _) => self.render_files_live(cx).into_any_element(),
-            (Route::Storage, _) => div().child(STORAGE_DESCRIPTION).into_any_element(),
+            (Route::Storage, _) => self.render_storage_live(cx).into_any_element(),
             (Route::Tasks, ServerStatus::Fixture) => div()
                 .child("任务功能需要连接真实主服务。")
                 .into_any_element(),
@@ -2597,6 +2655,24 @@ pub fn start() {
                 cx,
             )
         });
+        let mount_device_field = cx.new(|cx| {
+            TextField::with_options(
+                "设备名，例如 sdb1",
+                "nas-storage-device",
+                false,
+                Some("nas-box-storage-device"),
+                cx,
+            )
+        });
+        let mount_name_field = cx.new(|cx| {
+            TextField::with_options(
+                "挂载点名，例如 data2",
+                "nas-storage-mount",
+                false,
+                Some("nas-box-storage-mount"),
+                cx,
+            )
+        });
         let opened = cx.open_window(WindowOptions::default(), move |window, cx| {
             cx.new(|cx| {
                 Prototype::new(
@@ -2611,6 +2687,8 @@ pub fn start() {
                         new_confirm: new_confirm_field,
                         new_username: new_username_field,
                         new_user_password: new_user_password_field,
+                        mount_device: mount_device_field,
+                        mount_name: mount_name_field,
                     },
                     window,
                     cx,
@@ -3122,6 +3200,562 @@ impl Prototype {
                 page.child(preview_panel)
             })
             .when(self.files_trash_open, |page| page.child(trash_panel))
+    }
+
+    fn refresh_storage(&mut self, cx: &mut Context<Self>) {
+        if self.storage_loading || !matches!(self.auth, AuthState::SignedIn(_)) {
+            return;
+        }
+        self.storage_loading = true;
+        self.storage_error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = storage_api::disks().await;
+            let _ = this.update(cx, |view, cx| {
+                view.storage_loading = false;
+                match result {
+                    Ok(body) => view.storage_disks = body.disks,
+                    Err(error) => {
+                        let message = format!("无法读取存储信息。{error}");
+                        platform::announce(&message);
+                        view.storage_error = Some(message);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn storage_query_smart(&mut self, device: String, cx: &mut Context<Self>) {
+        if self.storage_smart_loading.is_some() {
+            return;
+        }
+        self.storage_smart_loading = Some(device.clone());
+        self.storage_error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = storage_api::smart(&device).await;
+            let _ = this.update(cx, |view, cx| {
+                view.storage_smart_loading = None;
+                match result {
+                    Ok(health) => {
+                        platform::announce(&format!("已读取 {} 的健康信息", health.device));
+                        view.storage_smart = Some(health);
+                    }
+                    Err(error) => view.storage_error = Some(format!("SMART 查询失败。{error}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn storage_prefill(&mut self, device: String, cx: &mut Context<Self>) {
+        let name: String = device
+            .chars()
+            .filter(|character| character.is_ascii_lowercase() || character.is_ascii_digit())
+            .collect();
+        self.mount_device_field
+            .update(cx, |field, cx| field.set_text(device, cx));
+        self.mount_name_field
+            .update(cx, |field, cx| field.set_text(name, cx));
+        self.storage_mount = None;
+        self.storage_error = None;
+        self.storage_note =
+            Some("已填入挂载表单。选择文件系统后点击「挂载」，再点击一次确认。".to_owned());
+        cx.notify();
+    }
+
+    fn storage_ask_mount(&mut self, cx: &mut Context<Self>) {
+        let device = self.mount_device_field.read(cx).text().trim().to_owned();
+        let name = self.mount_name_field.read(cx).text().trim().to_owned();
+        if !nas_protocol::privd::valid_device_name(&device) {
+            self.storage_error = Some("设备名只允许小写字母和数字，例如 sdb1。".to_owned());
+            cx.notify();
+            return;
+        }
+        if !nas_protocol::privd::valid_mount_name(&name) {
+            self.storage_error = Some("挂载点名只允许小写字母、数字、连字符和下划线。".to_owned());
+            cx.notify();
+            return;
+        }
+        let mount_point = format!("{}/{name}", nas_protocol::privd::MOUNT_ROOT);
+        self.storage_mount = Some(MountDraft {
+            device,
+            mount_point: mount_point.clone(),
+            filesystem: self.mount_filesystem.to_owned(),
+        });
+        self.storage_unmount = None;
+        self.storage_error = None;
+        let message = match &self.storage_mount {
+            Some(draft) => format!(
+                "确认把 {} 挂载到 {}（{}）。请再次点击「确认挂载」。",
+                draft.device, draft.mount_point, draft.filesystem
+            ),
+            None => String::new(),
+        };
+        platform::announce(&message);
+        self.storage_note = Some(message);
+        cx.notify();
+    }
+
+    fn storage_confirm_mount(&mut self, cx: &mut Context<Self>) {
+        let Some(draft) = self.storage_mount.clone() else {
+            return;
+        };
+        self.storage_mount = None;
+        self.storage_error = None;
+        self.storage_note = Some(format!(
+            "正在挂载 {} 到 {}…",
+            draft.device, draft.mount_point
+        ));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = storage_api::mount(&MountRequest {
+                device: draft.device.clone(),
+                mount_point: draft.mount_point.clone(),
+                filesystem: draft.filesystem.clone(),
+                confirm: draft.mount_point.clone(),
+            })
+            .await;
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok(mounted) => {
+                        let message =
+                            format!("已挂载 {} 到 {}", mounted.device, mounted.mount_point);
+                        platform::announce(&message);
+                        view.storage_note = Some(message);
+                        view.refresh_storage(cx);
+                    }
+                    Err(error) => view.storage_error = Some(format!("挂载失败。{error}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn storage_cancel_mount(&mut self, cx: &mut Context<Self>) {
+        self.storage_mount = None;
+        self.storage_note = Some("已取消挂载。".to_owned());
+        cx.notify();
+    }
+
+    fn storage_ask_unmount(&mut self, mount_point: String, cx: &mut Context<Self>) {
+        self.storage_mount = None;
+        self.storage_unmount = Some(mount_point.clone());
+        self.storage_error = None;
+        let message = format!("确认卸载 {mount_point}？请再次点击「确认卸载」。");
+        platform::announce(&message);
+        self.storage_note = Some(message);
+        cx.notify();
+    }
+
+    fn storage_confirm_unmount(&mut self, cx: &mut Context<Self>) {
+        let Some(mount_point) = self.storage_unmount.clone() else {
+            return;
+        };
+        self.storage_unmount = None;
+        self.storage_error = None;
+        self.storage_note = Some(format!("正在卸载 {mount_point}…"));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = storage_api::unmount(&mount_point).await;
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok(()) => {
+                        let message = format!("已卸载 {mount_point}");
+                        platform::announce(&message);
+                        view.storage_note = Some(message);
+                        view.refresh_storage(cx);
+                    }
+                    Err(error) => view.storage_error = Some(format!("卸载失败。{error}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn storage_cancel_unmount(&mut self, cx: &mut Context<Self>) {
+        self.storage_unmount = None;
+        self.storage_note = Some("已取消卸载。".to_owned());
+        cx.notify();
+    }
+
+    fn render_storage_live(&self, _cx: &mut Context<Self>) -> impl IntoElement {
+        let admin = self.is_admin();
+        let mut actions: Vec<(String, String, RowActionKind)> = vec![(
+            "storage-reload".to_owned(),
+            "刷新存储".to_owned(),
+            RowActionKind::StorageReload,
+        )];
+        if admin {
+            actions.push((
+                "storage-mount-ask".to_owned(),
+                "挂载".to_owned(),
+                RowActionKind::StorageMountAsk,
+            ));
+            actions.push((
+                "storage-fs".to_owned(),
+                format!("文件系统：{}", self.mount_filesystem),
+                RowActionKind::StorageCycleFilesystem,
+            ));
+        }
+        if let Some(draft) = &self.storage_mount {
+            actions.push((
+                "storage-mount-confirm".to_owned(),
+                format!("确认挂载 {} 到 {}", draft.device, draft.mount_point),
+                RowActionKind::StorageMountConfirm,
+            ));
+            actions.push((
+                "storage-mount-cancel".to_owned(),
+                "取消挂载".to_owned(),
+                RowActionKind::StorageMountCancel,
+            ));
+        }
+        if self.storage_unmount.is_some() {
+            actions.push((
+                "storage-unmount-confirm".to_owned(),
+                "确认卸载".to_owned(),
+                RowActionKind::StorageUnmountConfirm,
+            ));
+            actions.push((
+                "storage-unmount-cancel".to_owned(),
+                "取消卸载".to_owned(),
+                RowActionKind::StorageUnmountCancel,
+            ));
+        }
+        for (index, disk) in self.storage_disks.iter().enumerate() {
+            actions.push((
+                format!("storage-{index}-smart"),
+                format!("查询 {} 的 SMART", disk.name),
+                RowActionKind::StorageSmart(disk.name.clone()),
+            ));
+            for (part_index, part) in disk.partitions.iter().enumerate() {
+                match &part.mount_point {
+                    Some(mounted) if mounted.starts_with(nas_protocol::privd::MOUNT_ROOT) => {
+                        actions.push((
+                            format!("storage-{index}-{part_index}-unmount"),
+                            format!("卸载 {}", mounted),
+                            RowActionKind::StorageUnmountAsk(mounted.clone()),
+                        ));
+                    }
+                    Some(_) => {}
+                    None => {
+                        actions.push((
+                            format!("storage-{index}-{part_index}-prefill"),
+                            format!("把 {} 填入挂载表单", part.name),
+                            RowActionKind::StoragePrefill(part.name.clone()),
+                        ));
+                    }
+                }
+            }
+        }
+        platform::set_row_actions(
+            actions
+                .into_iter()
+                .map(|(key, label, kind)| (key, label, PlatformEvent::RowAction(kind)))
+                .collect(),
+        );
+
+        let mut rows = div().w_full().flex().flex_col().gap_2();
+        if self.storage_disks.is_empty() && !self.storage_loading {
+            rows = rows.child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(shell::MUTED))
+                    .child("未读取到块设备，或没有可展示的物理磁盘。"),
+            );
+        }
+        for (index, disk) in self.storage_disks.iter().enumerate() {
+            let mut card = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p(px(12.))
+                .border_1()
+                .border_color(rgb(shell::BORDER))
+                .bg(rgb(shell::PANEL))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().text_size(px(14.)).child(format!(
+                            "{} · {}",
+                            disk.name,
+                            disk.model.clone().unwrap_or_else(|| "未知型号".to_owned())
+                        )))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(shell::MUTED))
+                                .child(Self::format_size(disk.size_bytes)),
+                        )
+                        .child(div().text_sm().text_color(rgb(shell::MUTED)).child(
+                            if disk.rotational {
+                                "机械硬盘"
+                            } else {
+                                "固态硬盘"
+                            },
+                        ))
+                        .when(disk.removable, |row| {
+                            row.child(div().text_sm().child("可移动"))
+                        })
+                        .child(row_button(
+                            format!("storage-{index}-smart"),
+                            "SMART 健康".to_owned(),
+                            RowActionKind::StorageSmart(disk.name.clone()),
+                        ))
+                        .when(
+                            self.storage_smart_loading.as_deref() == Some(disk.name.as_str()),
+                            |row| row.child(div().text_sm().child("查询中…")),
+                        ),
+                )
+                .child(div().text_sm().text_color(rgb(shell::MUTED)).child(format!(
+                    "序列号 {}",
+                    disk.serial.clone().unwrap_or_else(|| "未知".to_owned())
+                )));
+            if disk.partitions.is_empty() {
+                card = card.child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(shell::MUTED))
+                        .child("没有可展示的分区。"),
+                );
+            }
+            for (part_index, part) in disk.partitions.iter().enumerate() {
+                let filesystem = part
+                    .filesystem
+                    .clone()
+                    .unwrap_or_else(|| "未识别文件系统".to_owned());
+                let uuid = part.uuid.clone().unwrap_or_else(|| "无 UUID".to_owned());
+                let mount = part
+                    .mount_point
+                    .clone()
+                    .unwrap_or_else(|| "未挂载".to_owned());
+                let mut row = div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .min_w(px(180.))
+                            .flex_1()
+                            .text_size(px(13.))
+                            .child(format!(
+                                "分区 {} · {}",
+                                part.name,
+                                Self::format_size(part.size_bytes)
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(shell::MUTED))
+                            .child(format!("{filesystem} · {uuid}")),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(shell::MUTED))
+                            .child(format!("挂载点 {mount}")),
+                    );
+                match &part.mount_point {
+                    Some(mounted) if mounted.starts_with(nas_protocol::privd::MOUNT_ROOT) => {
+                        row = row.child(row_button(
+                            format!("storage-{index}-{part_index}-unmount"),
+                            "卸载".to_owned(),
+                            RowActionKind::StorageUnmountAsk(mounted.clone()),
+                        ));
+                    }
+                    Some(_) => {
+                        row = row.child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(shell::MUTED))
+                                .child("系统挂载，不在存储中心管理"),
+                        );
+                    }
+                    None => {
+                        if admin {
+                            row = row.child(row_button(
+                                format!("storage-{index}-{part_index}-prefill"),
+                                "填入挂载".to_owned(),
+                                RowActionKind::StoragePrefill(part.name.clone()),
+                            ));
+                        }
+                    }
+                }
+                card = card.child(row);
+            }
+            rows = rows.child(card);
+        }
+
+        let smart_panel = self.storage_smart.as_ref().map(|health| {
+            let verdict = match health.passed {
+                Some(true) => "SMART 自检通过".to_owned(),
+                Some(false) => "SMART 报告异常".to_owned(),
+                None => health
+                    .message
+                    .clone()
+                    .unwrap_or_else(|| "无法读取 SMART 结论".to_owned()),
+            };
+            let details = [
+                health
+                    .temperature_celsius
+                    .map(|value| format!("温度 {value:.0} °C")),
+                health
+                    .power_on_hours
+                    .map(|value| format!("通电 {value} 小时")),
+                health
+                    .reallocated_sectors
+                    .map(|value| format!("重映射扇区 {value}")),
+                health
+                    .percentage_used
+                    .map(|value| format!("寿命已用 {value:.0}%")),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .p(px(12.))
+                .bg(rgb(shell::PANEL))
+                .border_1()
+                .border_color(rgb(shell::BORDER))
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .child(format!("{} · {verdict}", health.device)),
+                )
+                .when(!details.is_empty(), |panel| {
+                    panel.child(div().text_sm().text_color(rgb(shell::MUTED)).child(details))
+                })
+        });
+
+        let mut mount_panel = div().w_full().flex().flex_col().gap_2();
+        if admin {
+            mount_panel = mount_panel
+                .child(div().text_size(px(13.)).child("受控挂载"))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(shell::MUTED))
+                        .child("目标固定为 /data/mnt/<挂载点名>，使用 nosuid,nodev；挂载点必须为空，失败会自动回滚。"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(self.mount_device_field.clone())
+                        .child(self.mount_name_field.clone())
+                        .child(row_button(
+                            "storage-fs".to_owned(),
+                            format!("文件系统 {}", self.mount_filesystem),
+                            RowActionKind::StorageCycleFilesystem,
+                        ))
+                        .child(row_button(
+                            "storage-mount-ask".to_owned(),
+                            "挂载".to_owned(),
+                            RowActionKind::StorageMountAsk,
+                        )),
+                );
+        }
+        if let Some(draft) = &self.storage_mount {
+            mount_panel = mount_panel.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_sm().child(format!(
+                        "确认：{} → {}（{}）",
+                        draft.device, draft.mount_point, draft.filesystem
+                    )))
+                    .child(row_button(
+                        "storage-mount-confirm".to_owned(),
+                        "确认挂载".to_owned(),
+                        RowActionKind::StorageMountConfirm,
+                    ))
+                    .child(row_button(
+                        "storage-mount-cancel".to_owned(),
+                        "取消".to_owned(),
+                        RowActionKind::StorageMountCancel,
+                    )),
+            );
+        }
+        if let Some(mount_point) = &self.storage_unmount {
+            mount_panel = mount_panel.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_sm().child(format!(
+                        "确认卸载 {mount_point}？卸载前请确认没有服务正在使用该目录。"
+                    )))
+                    .child(row_button(
+                        "storage-unmount-confirm".to_owned(),
+                        "确认卸载".to_owned(),
+                        RowActionKind::StorageUnmountConfirm,
+                    ))
+                    .child(row_button(
+                        "storage-unmount-cancel".to_owned(),
+                        "取消".to_owned(),
+                        RowActionKind::StorageUnmountCancel,
+                    )),
+            );
+        }
+
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(0x5b6675))
+                    .child(STORAGE_DESCRIPTION),
+            )
+            .child(div().flex().flex_wrap().gap_2().child(row_button(
+                "storage-reload".to_owned(),
+                "刷新".to_owned(),
+                RowActionKind::StorageReload,
+            )))
+            .children(
+                self.storage_note
+                    .iter()
+                    .map(|note| div().text_sm().child(note.clone())),
+            )
+            .children(self.storage_error.iter().map(|error| {
+                div()
+                    .text_sm()
+                    .text_color(rgb(0x8d3b29))
+                    .child(error.clone())
+            }))
+            .when(self.storage_loading, |page| {
+                page.child(div().text_sm().child("正在读取存储信息…"))
+            })
+            .children(smart_panel)
+            .child(rows)
+            .children(
+                (admin || self.storage_mount.is_some() || self.storage_unmount.is_some())
+                    .then_some(mount_panel),
+            )
     }
 
     fn files_selected_entry(&self) -> Option<&FileEntry> {

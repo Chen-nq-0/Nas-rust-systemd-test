@@ -16,10 +16,14 @@ RestartSec=2s
 TimeoutStopSec=10s
 UMask=0077
 NoNewPrivileges=yes
-CapabilityBoundingSet=CAP_CHOWN
+# SMART 需要读取真实块设备并执行 ATA/NVMe 透传（CAP_SYS_RAWIO），
+# 受控挂载/卸载需要 CAP_SYS_ADMIN，因此特权助手必须看到真实 /dev。
+CapabilityBoundingSet=CAP_CHOWN CAP_SYS_ADMIN CAP_SYS_RAWIO
 PrivateTmp=yes
-PrivateDevices=yes
+PrivateDevices=no
 ProtectSystem=strict
+# 受控挂载根目录是唯一允许写入的路径（创建挂载点目录）。
+ReadWritePaths=/data/mnt
 ProtectHome=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
