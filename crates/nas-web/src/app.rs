@@ -7,7 +7,8 @@ use gpui::{
 use wasm_bindgen::prelude::wasm_bindgen;
 
 use nas_protocol::{
-    AuditEventSummary, AuditOutcome, JobState, JobSummary, SessionInfo, SystemMetricsResponse,
+    AuditEventSummary, AuditOutcome, FileEntry, FileKind, JobState, JobSummary, ListOrder,
+    ListSort, PreviewKind, PreviewResponse, SessionInfo, SystemMetricsResponse, TrashEntry,
     UserRole, UserSummary,
 };
 
@@ -16,12 +17,13 @@ use crate::input::{
     Backspace, Copy, Cut, Delete, End, Home, Left, NextField, Paste, PreviousField, Right,
     SelectAll, Submit, TEXT_FIELD_CONTEXT, TextField,
 };
-use crate::platform::{self, AuthProbe, PlatformEvent, RowActionKind, SelectedFile, ServerStatus};
+use crate::platform::{
+    self, AuthProbe, PlatformEvent, RowActionKind, SelectedFile, ServerStatus, files_api,
+};
 use crate::shell;
 
 const OVERVIEW_DESCRIPTION: &str = "中文渲染验证：你好，世界。文件、存储、共享、网络。";
 const FILES_DESCRIPTION: &str = "选择或拖放一个文件，再上传到同源测试服务。上限 1 MiB。";
-const FILES_PENDING: &str = "文件中心将在 M4 提供。";
 const STORAGE_DESCRIPTION: &str = "存储中心将在 M5 提供。";
 const TASKS_DESCRIPTION: &str =
     "任务由主服务真实执行；列表通过 SSE 实时更新，断线后自动重连并重新同步。";
@@ -132,7 +134,7 @@ impl Route {
             Self::Overview if fixture => OVERVIEW_DESCRIPTION,
             Self::Overview => "CPU、内存、负载与主机信息。",
             Self::Files if fixture => FILES_DESCRIPTION,
-            Self::Files => FILES_PENDING,
+            Self::Files => "浏览、上传与管理共享目录。",
             Self::Storage => STORAGE_DESCRIPTION,
             Self::Tasks => TASKS_DESCRIPTION,
             Self::Account => "修改密码并管理已登录的会话。",
@@ -186,6 +188,23 @@ struct Prototype {
     jobs_note: Option<String>,
     metrics: Option<SystemMetricsResponse>,
     metric_history: MetricHistory,
+    files_path: String,
+    files_entries: Vec<FileEntry>,
+    files_total: u32,
+    files_page: u32,
+    files_sort: ListSort,
+    files_order: ListOrder,
+    files_loading: bool,
+    files_error: Option<String>,
+    files_note: Option<String>,
+    files_selected: Option<String>,
+    files_preview: Option<PreviewResponse>,
+    files_trash: Vec<TrashEntry>,
+    files_trash_open: bool,
+    upload: Option<UploadState>,
+    new_dir_field: Entity<TextField>,
+    rename_field: Entity<TextField>,
+    target_field: Entity<TextField>,
     metrics_loading: bool,
     metrics_request_id: u64,
     metrics_stream: Option<platform::MetricsSubscription>,
@@ -250,6 +269,8 @@ impl Prototype {
                     PlatformEvent::File(file) => this.update_in(cx, |view, _, cx| {
                         if view.is_fixture() && view.route == Route::Files {
                             view.select_file(file, cx);
+                        } else if view.route == Route::Files {
+                            view.start_chunked_upload(file, cx);
                         }
                     }),
                     PlatformEvent::SubmitAuth => this.update(cx, |view, cx| view.submit_auth(cx)),
@@ -372,6 +393,47 @@ impl Prototype {
             jobs_note: None,
             metrics: None,
             metric_history: MetricHistory::default(),
+            files_path: String::new(),
+            files_entries: Vec::new(),
+            files_total: 0,
+            files_page: 1,
+            files_sort: ListSort::Name,
+            files_order: ListOrder::Ascending,
+            files_loading: false,
+            files_error: None,
+            files_note: None,
+            files_selected: None,
+            files_preview: None,
+            files_trash: Vec::new(),
+            files_trash_open: false,
+            upload: None,
+            new_dir_field: cx.new(|cx| {
+                TextField::with_options(
+                    "新目录名称",
+                    "nas-files-dir",
+                    false,
+                    Some("nas-box-files-dir"),
+                    cx,
+                )
+            }),
+            rename_field: cx.new(|cx| {
+                TextField::with_options(
+                    "新名称",
+                    "nas-files-name",
+                    false,
+                    Some("nas-box-files-name"),
+                    cx,
+                )
+            }),
+            target_field: cx.new(|cx| {
+                TextField::with_options(
+                    "目标路径",
+                    "nas-files-target",
+                    false,
+                    Some("nas-box-files-target"),
+                    cx,
+                )
+            }),
             metrics_loading: false,
             metrics_request_id: 0,
             metrics_stream: None,
@@ -400,6 +462,9 @@ impl Prototype {
             }
             if route == Route::Overview && matches!(self.auth, AuthState::SignedIn(_)) {
                 self.refresh_metrics(cx);
+            }
+            if route == Route::Files && matches!(self.auth, AuthState::SignedIn(_)) {
+                self.refresh_files(1, cx);
             }
             self.sync_accessible_page();
             cx.notify();
@@ -824,6 +889,72 @@ impl Prototype {
             RowActionKind::CreateUser => self.submit_new_user(cx),
             RowActionKind::PruneAudit => self.prune_audit(cx),
             RowActionKind::RefreshMetrics => self.refresh_metrics(cx),
+            RowActionKind::FilesReload => self.refresh_files(1, cx),
+            RowActionKind::FilesUp => {
+                self.files_path = self
+                    .files_path
+                    .rsplit_once('/')
+                    .map_or(String::new(), |(head, _)| head.to_owned());
+                self.files_selected = None;
+                self.files_preview = None;
+                self.refresh_files(1, cx);
+            }
+            RowActionKind::FilesPrev => {
+                self.refresh_files(self.files_page.saturating_sub(1).max(1), cx)
+            }
+            RowActionKind::FilesNext => self.refresh_files(self.files_page + 1, cx),
+            RowActionKind::FilesToggleSort => {
+                self.files_order = match self.files_order {
+                    ListOrder::Ascending => ListOrder::Descending,
+                    ListOrder::Descending => ListOrder::Ascending,
+                };
+                self.files_sort = match (self.files_sort, self.files_order) {
+                    (ListSort::Name, ListOrder::Descending) => ListSort::Size,
+                    (ListSort::Size, ListOrder::Descending) => ListSort::Modified,
+                    (ListSort::Modified, ListOrder::Descending) => ListSort::Name,
+                    (other, _) => other,
+                };
+                self.refresh_files(1, cx);
+            }
+            RowActionKind::FilesMkdir => self.files_mkdir(cx),
+            RowActionKind::FilesUpload => self.files_pick(cx),
+            RowActionKind::FilesOpen(path) => {
+                self.files_path = path;
+                self.files_selected = None;
+                self.files_preview = None;
+                self.refresh_files(1, cx);
+            }
+            RowActionKind::FilesPreview(path) => self.files_preview_file(path, cx),
+            RowActionKind::FilesDownload(path) => {
+                let name = path.rsplit('/').next().unwrap_or("download").to_owned();
+                if let Err(error) = files_api::download(&path, &name) {
+                    self.files_error = Some(error);
+                    cx.notify();
+                }
+            }
+            RowActionKind::FilesSelect(path) => {
+                self.files_selected = Some(path.clone());
+                self.files_preview = None;
+                let name = path.rsplit('/').next().unwrap_or_default().to_owned();
+                self.rename_field
+                    .update(cx, |field, cx| field.set_text(name, cx));
+                cx.notify();
+            }
+            RowActionKind::FilesDelete(path) => self.files_delete(path, cx),
+            RowActionKind::FilesRename => self.files_rename(cx),
+            RowActionKind::FilesMove => self.files_transfer("/move", cx),
+            RowActionKind::FilesCopy => self.files_transfer("/copy", cx),
+            RowActionKind::FilesTrashToggle => {
+                self.files_trash_open = !self.files_trash_open;
+                if self.files_trash_open {
+                    self.refresh_trash(cx);
+                } else {
+                    cx.notify();
+                }
+            }
+            RowActionKind::FilesRestore(id) => self.files_restore(id, cx),
+            RowActionKind::FilesPurge(id) => self.files_purge(id, cx),
+            RowActionKind::FilesCancelUpload => self.files_cancel_upload(cx),
         }
     }
 
@@ -2266,7 +2397,7 @@ impl Render for Prototype {
             }
             (Route::Overview, ServerStatus::Checking) => div().into_any_element(),
             (Route::Files, ServerStatus::Fixture) => self.render_files(cx).into_any_element(),
-            (Route::Files, _) => div().child(FILES_PENDING).into_any_element(),
+            (Route::Files, _) => self.render_files_live(cx).into_any_element(),
             (Route::Storage, _) => div().child(STORAGE_DESCRIPTION).into_any_element(),
             (Route::Tasks, ServerStatus::Fixture) => div()
                 .child("任务功能需要连接真实主服务。")
@@ -2528,4 +2659,792 @@ pub fn start() {
             ),
         }
     });
+}
+
+fn files_join(base: &str, name: &str) -> String {
+    if base.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{base}/{name}")
+    }
+}
+
+struct UploadState {
+    name: String,
+    sent: u64,
+    total: u64,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Prototype {
+    fn format_size(bytes: u64) -> String {
+        let mut value = bytes as f64;
+        for unit in ["B", "KiB", "MiB", "GiB"] {
+            if value < 1024.0 {
+                return format!("{value:.1} {unit}");
+            }
+            value /= 1024.0;
+        }
+        format!("{value:.1} TiB")
+    }
+
+    fn render_files_live(&self, _cx: &mut Context<Self>) -> impl IntoElement {
+        let mut actions: Vec<(String, String, RowActionKind)> = vec![
+            (
+                "files-reload".to_owned(),
+                "刷新目录".to_owned(),
+                RowActionKind::FilesReload,
+            ),
+            (
+                "files-up".to_owned(),
+                "返回上级".to_owned(),
+                RowActionKind::FilesUp,
+            ),
+            (
+                "files-mkdir".to_owned(),
+                "新建目录".to_owned(),
+                RowActionKind::FilesMkdir,
+            ),
+            (
+                "files-upload".to_owned(),
+                "上传文件".to_owned(),
+                RowActionKind::FilesUpload,
+            ),
+            (
+                "files-sort".to_owned(),
+                format!(
+                    "排序：{} {}",
+                    match self.files_sort {
+                        ListSort::Name => "名称",
+                        ListSort::Size => "大小",
+                        ListSort::Modified => "时间",
+                    },
+                    match self.files_order {
+                        ListOrder::Ascending => "升序",
+                        ListOrder::Descending => "降序",
+                    }
+                ),
+                RowActionKind::FilesToggleSort,
+            ),
+            (
+                "files-trash".to_owned(),
+                "回收站".to_owned(),
+                RowActionKind::FilesTrashToggle,
+            ),
+        ];
+        if self.files_page > 1 {
+            actions.push((
+                "files-prev".to_owned(),
+                "上一页".to_owned(),
+                RowActionKind::FilesPrev,
+            ));
+        }
+        if (self.files_page as u64) * 100 < u64::from(self.files_total) {
+            actions.push((
+                "files-next".to_owned(),
+                "下一页".to_owned(),
+                RowActionKind::FilesNext,
+            ));
+        }
+        if let Some(selected) = &self.files_selected {
+            actions.push((
+                "files-rename".to_owned(),
+                "重命名选中条目".to_owned(),
+                RowActionKind::FilesRename,
+            ));
+            actions.push((
+                "files-move".to_owned(),
+                "移动选中条目".to_owned(),
+                RowActionKind::FilesMove,
+            ));
+            actions.push((
+                "files-copy".to_owned(),
+                "复制选中条目".to_owned(),
+                RowActionKind::FilesCopy,
+            ));
+            actions.push((
+                "files-delete".to_owned(),
+                format!("删除 {selected} 到回收站"),
+                RowActionKind::FilesDelete(selected.clone()),
+            ));
+        }
+        if self.upload.is_some() {
+            actions.push((
+                "files-cancel-upload".to_owned(),
+                "取消上传".to_owned(),
+                RowActionKind::FilesCancelUpload,
+            ));
+        }
+        for (index, entry) in self.files_entries.iter().enumerate() {
+            let open = if entry.kind == FileKind::Directory {
+                RowActionKind::FilesOpen(entry.path.clone())
+            } else {
+                RowActionKind::FilesPreview(entry.path.clone())
+            };
+            actions.push((
+                format!("files-{index}-open"),
+                format!("打开 {}", entry.name),
+                open,
+            ));
+            if entry.kind == FileKind::File {
+                actions.push((
+                    format!("files-{index}-download"),
+                    format!("下载 {}", entry.name),
+                    RowActionKind::FilesDownload(entry.path.clone()),
+                ));
+            }
+            actions.push((
+                format!("files-{index}-select"),
+                format!("选择 {}", entry.name),
+                RowActionKind::FilesSelect(entry.path.clone()),
+            ));
+            actions.push((
+                format!("files-{index}-delete"),
+                format!("删除 {}", entry.name),
+                RowActionKind::FilesDelete(entry.path.clone()),
+            ));
+        }
+        if self.files_trash_open {
+            for (index, entry) in self.files_trash.iter().enumerate() {
+                actions.push((
+                    format!("files-trash-{index}-restore"),
+                    format!("恢复 {}", entry.name),
+                    RowActionKind::FilesRestore(entry.id.clone()),
+                ));
+                actions.push((
+                    format!("files-trash-{index}-purge"),
+                    format!("彻底删除 {}", entry.name),
+                    RowActionKind::FilesPurge(entry.id.clone()),
+                ));
+            }
+        }
+        platform::set_row_actions(
+            actions
+                .into_iter()
+                .map(|(key, label, kind)| (key, label, PlatformEvent::RowAction(kind)))
+                .collect(),
+        );
+
+        let mut rows = div().w_full().flex().flex_col().gap_2();
+        if self.files_entries.is_empty() && !self.files_loading {
+            rows = rows.child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(shell::MUTED))
+                    .child("此目录为空。可用「上传」或拖放添加内容。"),
+            );
+        }
+        for (index, entry) in self.files_entries.iter().enumerate() {
+            let kind = match entry.kind {
+                FileKind::Directory => "目录",
+                FileKind::File => "文件",
+                FileKind::Symlink => "链接",
+                FileKind::Other => "其他",
+            };
+            let selected = self.files_selected.as_deref() == Some(entry.path.as_str());
+            let detail = if entry.kind == FileKind::File {
+                format!(
+                    "{} · {}",
+                    Self::format_size(entry.size),
+                    platform::format_timestamp(entry.modified)
+                )
+            } else {
+                platform::format_timestamp(entry.modified)
+            };
+            rows = rows.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .p(px(10.))
+                    .bg(rgb(if selected { 0xe8f0fd } else { shell::PANEL }))
+                    .border_b_1()
+                    .border_color(rgb(shell::BORDER))
+                    .child(
+                        div()
+                            .min_w(px(160.))
+                            .flex_1()
+                            .text_size(px(13.))
+                            .child(format!("{kind} · {}", entry.name)),
+                    )
+                    .child(div().text_sm().text_color(rgb(shell::MUTED)).child(detail))
+                    .child(row_button(
+                        format!("files-{index}-open"),
+                        if entry.kind == FileKind::Directory {
+                            "打开"
+                        } else {
+                            "预览"
+                        }
+                        .to_owned(),
+                        if entry.kind == FileKind::Directory {
+                            RowActionKind::FilesOpen(entry.path.clone())
+                        } else {
+                            RowActionKind::FilesPreview(entry.path.clone())
+                        },
+                    ))
+                    .child(row_button(
+                        format!("files-{index}-select"),
+                        "选择".to_owned(),
+                        RowActionKind::FilesSelect(entry.path.clone()),
+                    ))
+                    .when(entry.kind == FileKind::File, |row| {
+                        row.child(row_button(
+                            format!("files-{index}-download"),
+                            "下载".to_owned(),
+                            RowActionKind::FilesDownload(entry.path.clone()),
+                        ))
+                    })
+                    .child(row_button(
+                        format!("files-{index}-delete"),
+                        "删除".to_owned(),
+                        RowActionKind::FilesDelete(entry.path.clone()),
+                    )),
+            );
+        }
+
+        let mut selected_panel = div().w_full().flex().flex_col().gap_2();
+        if let Some(entry) = self.files_selected_entry() {
+            selected_panel = selected_panel
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .child(format!("已选择 {}", entry.path)),
+                )
+                .child(div().text_sm().child("新名称"))
+                .child(self.rename_field.clone())
+                .child(div().text_sm().child("目标路径（相对共享根目录）"))
+                .child(self.target_field.clone());
+        }
+
+        let mut preview_panel = div().w_full().flex().flex_col().gap_2();
+        if let Some(preview) = &self.files_preview {
+            let body = match preview.kind {
+                PreviewKind::Text => {
+                    let mut text = preview.text.clone().unwrap_or_default();
+                    if preview.truncated {
+                        text.push_str("\n…（仅显示前 64 KiB）");
+                    }
+                    text
+                }
+                PreviewKind::Binary => "二进制文件不提供文本预览，可下载后查看。".to_owned(),
+                PreviewKind::Unsupported => "该类型暂不支持预览。".to_owned(),
+            };
+            preview_panel = preview_panel
+                .child(div().text_size(px(13.)).child(format!(
+                    "预览 {} · {}",
+                    preview.entry.name,
+                    Self::format_size(preview.entry.size)
+                )))
+                .child(
+                    div()
+                        .w_full()
+                        .p(px(12.))
+                        .bg(rgb(shell::PANEL))
+                        .border_1()
+                        .border_color(rgb(shell::BORDER))
+                        .text_size(px(12.))
+                        .child(body),
+                );
+        }
+
+        let mut trash_panel = div().w_full().flex().flex_col().gap_2();
+        if self.files_trash_open {
+            trash_panel = trash_panel.child(
+                div()
+                    .text_size(px(14.))
+                    .child(format!("回收站（{} 项，可恢复）", self.files_trash.len())),
+            );
+            if self.files_trash.is_empty() {
+                trash_panel = trash_panel.child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(shell::MUTED))
+                        .child("回收站为空。"),
+                );
+            }
+            for (index, entry) in self.files_trash.iter().enumerate() {
+                trash_panel =
+                    trash_panel.child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .p(px(8.))
+                            .border_b_1()
+                            .border_color(rgb(shell::BORDER))
+                            .child(div().min_w(px(160.)).flex_1().text_size(px(13.)).child(
+                                format!(
+                                    "{} · {}",
+                                    entry.original_path,
+                                    Self::format_size(entry.size)
+                                ),
+                            ))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(shell::MUTED))
+                                    .child(platform::format_timestamp(entry.deleted_at)),
+                            )
+                            .child(row_button(
+                                format!("files-trash-{index}-restore"),
+                                "恢复".to_owned(),
+                                RowActionKind::FilesRestore(entry.id.clone()),
+                            ))
+                            .child(row_button(
+                                format!("files-trash-{index}-purge"),
+                                "彻底删除".to_owned(),
+                                RowActionKind::FilesPurge(entry.id.clone()),
+                            )),
+                    );
+            }
+        }
+
+        let upload_panel = self.upload.as_ref().map(|state| {
+            let percent = if state.total == 0 {
+                100.0
+            } else {
+                state.sent as f64 * 100.0 / state.total as f64
+            };
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().text_sm().child(format!(
+                    "正在上传 {}：{:.0}%（{} / {}）",
+                    state.name,
+                    percent,
+                    Self::format_size(state.sent),
+                    Self::format_size(state.total)
+                )))
+                .child(
+                    div().w_full().h(px(8.)).bg(rgb(0xe3e9f2)).child(
+                        div()
+                            .h(px(8.))
+                            .w(gpui::relative((percent / 100.0) as f32))
+                            .bg(rgb(0x2f6fed)),
+                    ),
+                )
+        });
+
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(div().text_sm().child(format!(
+                "共享根目录 / {}{} · 共 {} 项 · 第 {} 页",
+                if self.files_path.is_empty() { "" } else { "/ " },
+                self.files_path,
+                self.files_total,
+                self.files_page
+            )))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(row_button(
+                        "files-reload".to_owned(),
+                        "刷新".to_owned(),
+                        RowActionKind::FilesReload,
+                    ))
+                    .child(row_button(
+                        "files-up".to_owned(),
+                        "上级".to_owned(),
+                        RowActionKind::FilesUp,
+                    ))
+                    .child(row_button(
+                        "files-upload".to_owned(),
+                        "上传".to_owned(),
+                        RowActionKind::FilesUpload,
+                    ))
+                    .child(row_button(
+                        "files-sort".to_owned(),
+                        "切换排序".to_owned(),
+                        RowActionKind::FilesToggleSort,
+                    ))
+                    .child(row_button(
+                        "files-trash".to_owned(),
+                        "回收站".to_owned(),
+                        RowActionKind::FilesTrashToggle,
+                    ))
+                    .when(self.files_page > 1, |bar| {
+                        bar.child(row_button(
+                            "files-prev".to_owned(),
+                            "上一页".to_owned(),
+                            RowActionKind::FilesPrev,
+                        ))
+                    })
+                    .when(
+                        (self.files_page as u64) * 100 < u64::from(self.files_total),
+                        |bar| {
+                            bar.child(row_button(
+                                "files-next".to_owned(),
+                                "下一页".to_owned(),
+                                RowActionKind::FilesNext,
+                            ))
+                        },
+                    ),
+            )
+            .children(upload_panel)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(self.new_dir_field.clone())
+                    .child(row_button(
+                        "files-mkdir".to_owned(),
+                        "新建目录".to_owned(),
+                        RowActionKind::FilesMkdir,
+                    )),
+            )
+            .children(
+                self.files_note
+                    .iter()
+                    .chain(self.files_error.iter())
+                    .map(|message| div().text_sm().child(message.clone())),
+            )
+            .when(self.files_loading, |page| {
+                page.child(div().text_sm().child("正在读取目录…"))
+            })
+            .child(rows)
+            .when(self.files_selected.is_some(), |page| {
+                page.child(selected_panel)
+            })
+            .when(self.files_preview.is_some(), |page| {
+                page.child(preview_panel)
+            })
+            .when(self.files_trash_open, |page| page.child(trash_panel))
+    }
+
+    fn files_selected_entry(&self) -> Option<&FileEntry> {
+        let path = self.files_selected.as_deref()?;
+        self.files_entries.iter().find(|entry| entry.path == path)
+    }
+
+    fn refresh_files(&mut self, page: u32, cx: &mut Context<Self>) {
+        if self.files_loading || !matches!(self.auth, AuthState::SignedIn(_)) {
+            return;
+        }
+        self.files_loading = true;
+        self.files_error = None;
+        self.files_page = page.max(1);
+        let path = self.files_path.clone();
+        let sort = self.files_sort;
+        let order = self.files_order;
+        let page = self.files_page;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = files_api::list(&path, sort, order, page, 100).await;
+            let _ = this.update(cx, |view, cx| {
+                view.files_loading = false;
+                match result {
+                    Ok(body) => {
+                        view.files_entries = body.entries;
+                        view.files_total = body.total;
+                        view.files_page = body.page;
+                        if let Some(selected) = &view.files_selected
+                            && !view
+                                .files_entries
+                                .iter()
+                                .any(|entry| &entry.path == selected)
+                        {
+                            view.files_selected = None;
+                            view.files_preview = None;
+                        }
+                    }
+                    Err(error) => {
+                        view.files_entries.clear();
+                        let message = format!("无法读取目录。{error}");
+                        platform::announce(&message);
+                        view.files_error = Some(message);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn refresh_trash(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let result = files_api::trash().await;
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok(entries) => view.files_trash = entries,
+                    Err(error) => view.files_error = Some(format!("无法读取回收站。{error}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn files_note(&mut self, message: String, cx: &mut Context<Self>) {
+        platform::announce(&message);
+        self.files_note = Some(message);
+        self.files_error = None;
+        cx.notify();
+    }
+
+    fn files_mkdir(&mut self, cx: &mut Context<Self>) {
+        let name = self.new_dir_field.read(cx).text().trim().to_owned();
+        if name.is_empty() {
+            self.files_error = Some("请先输入新目录名称。".to_owned());
+            cx.notify();
+            return;
+        }
+        let path = files_join(&self.files_path, &name);
+        cx.spawn(async move |this, cx| {
+            let result = files_api::mkdir(&path).await;
+            let _ = this.update(cx, |view, cx| match result {
+                Ok(entry) => {
+                    view.files_note(format!("已创建目录 {}", entry.path), cx);
+                    view.new_dir_field
+                        .update(cx, |field, cx| field.set_text(String::new(), cx));
+                    let page = view.files_page;
+                    view.refresh_files(page, cx);
+                }
+                Err(error) => {
+                    view.files_error = Some(format!("新建目录失败。{error}"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn files_pick(&mut self, cx: &mut Context<Self>) {
+        if let Err(error) = platform::open_file_picker() {
+            self.files_error = Some(error);
+            cx.notify();
+        }
+    }
+
+    fn files_preview_file(&mut self, path: String, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let result = files_api::preview(&path).await;
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok(preview) => {
+                        platform::announce(&format!("正在预览 {}", preview.entry.name));
+                        view.files_preview = Some(preview);
+                    }
+                    Err(error) => view.files_error = Some(format!("预览失败。{error}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn files_delete(&mut self, path: String, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let result = files_api::remove(&path).await;
+            let _ = this.update(cx, |view, cx| match result {
+                Ok(entry) => {
+                    view.files_selected = None;
+                    view.files_preview = None;
+                    view.files_note(format!("已移入回收站：{}", entry.original_path), cx);
+                    let page = view.files_page;
+                    view.refresh_files(page, cx);
+                }
+                Err(error) => {
+                    view.files_error = Some(format!("删除失败。{error}"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn files_rename(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.files_selected.clone() else {
+            self.files_error = Some("请先选择一个条目。".to_owned());
+            cx.notify();
+            return;
+        };
+        let name = self.rename_field.read(cx).text().trim().to_owned();
+        if name.is_empty() {
+            self.files_error = Some("请先输入新名称。".to_owned());
+            cx.notify();
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let result = files_api::rename(&path, &name).await;
+            let _ = this.update(cx, |view, cx| match result {
+                Ok(entry) => {
+                    view.files_selected = Some(entry.path.clone());
+                    view.files_note(format!("已重命名为 {}", entry.name), cx);
+                    let page = view.files_page;
+                    view.refresh_files(page, cx);
+                }
+                Err(error) => {
+                    view.files_error = Some(format!("重命名失败。{error}"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn files_transfer(&mut self, kind: &'static str, cx: &mut Context<Self>) {
+        let Some(from) = self.files_selected.clone() else {
+            self.files_error = Some("请先选择一个条目。".to_owned());
+            cx.notify();
+            return;
+        };
+        let to = self.target_field.read(cx).text().trim().to_owned();
+        if to.is_empty() {
+            self.files_error = Some("请先输入目标路径。".to_owned());
+            cx.notify();
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let result = files_api::transfer(kind, &from, &to).await;
+            let _ = this.update(cx, |view, cx| match result {
+                Ok(entry) => {
+                    view.files_note(format!("已生成 {}", entry.path), cx);
+                    let page = view.files_page;
+                    view.refresh_files(page, cx);
+                }
+                Err(error) => {
+                    view.files_error = Some(format!("操作失败。{error}"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn files_restore(&mut self, id: String, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let result = files_api::restore(&id).await;
+            let _ = this.update(cx, |view, cx| match result {
+                Ok(entry) => {
+                    view.files_note(format!("已恢复 {}", entry.path), cx);
+                    view.refresh_trash(cx);
+                    let page = view.files_page;
+                    view.refresh_files(page, cx);
+                }
+                Err(error) => {
+                    view.files_error = Some(format!("恢复失败。{error}"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn files_purge(&mut self, id: String, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let result = files_api::purge(&id).await;
+            let _ = this.update(cx, |view, cx| match result {
+                Ok(()) => {
+                    view.files_note("已彻底删除回收站条目。".to_owned(), cx);
+                    view.refresh_trash(cx);
+                }
+                Err(error) => {
+                    view.files_error = Some(format!("彻底删除失败。{error}"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn start_chunked_upload(&mut self, file: SelectedFile, cx: &mut Context<Self>) {
+        if self.upload.is_some() {
+            self.files_note("已有上传进行中，请等待或取消。".to_owned(), cx);
+            return;
+        }
+        let name = file.name();
+        let target = files_join(&self.files_path, &name);
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.upload = Some(UploadState {
+            name: name.clone(),
+            sent: 0,
+            total: file.size(),
+            cancel: cancel.clone(),
+        });
+        self.files_error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let mut upload = match files_api::Upload::start(&target, file.raw()).await {
+                Ok(upload) => upload,
+                Err(error) => {
+                    let _ = this.update(cx, |view, cx| {
+                        view.upload = None;
+                        view.files_error = Some(format!("无法开始上传。{error}"));
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+            loop {
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    upload.cancel().await;
+                    let _ = this.update(cx, |view, cx| {
+                        view.upload = None;
+                        view.files_note("已取消上传，临时文件已删除。".to_owned(), cx);
+                    });
+                    return;
+                }
+                match upload.step().await {
+                    Ok(true) => break,
+                    Ok(false) => {
+                        let sent = upload.offset;
+                        let _ = this.update(cx, |view, cx| {
+                            if let Some(state) = &mut view.upload {
+                                state.sent = sent;
+                            }
+                            cx.notify();
+                        });
+                    }
+                    Err(error) => {
+                        upload.cancel().await;
+                        let _ = this.update(cx, |view, cx| {
+                            view.upload = None;
+                            view.files_error = Some(format!("上传失败，已清理临时文件。{error}"));
+                            cx.notify();
+                        });
+                        return;
+                    }
+                }
+            }
+            let result = upload.commit().await;
+            let _ = this.update(cx, |view, cx| {
+                view.upload = None;
+                match result {
+                    Ok(entry) => {
+                        view.files_note(format!("已上传 {}", entry.path), cx);
+                        let page = view.files_page;
+                        view.refresh_files(page, cx);
+                    }
+                    Err(error) => {
+                        view.files_error = Some(format!("提交上传失败。{error}"));
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn files_cancel_upload(&mut self, cx: &mut Context<Self>) {
+        if let Some(state) = &self.upload {
+            state
+                .cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            platform::announce("正在取消上传");
+            cx.notify();
+        }
+    }
 }

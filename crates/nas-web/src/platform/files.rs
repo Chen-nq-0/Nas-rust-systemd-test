@@ -17,6 +17,10 @@ pub(super) const DOWNLOAD_PATH: &str = "/m0-transfer/download";
 pub(crate) struct SelectedFile(File);
 
 impl SelectedFile {
+    pub(crate) fn raw(&self) -> &File {
+        &self.0
+    }
+
     pub(crate) fn name(&self) -> String {
         self.0.name()
     }

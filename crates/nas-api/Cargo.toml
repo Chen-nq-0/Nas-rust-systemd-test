@@ -15,6 +15,7 @@ ipnet.workspace = true
 sha2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+nas-files.workspace = true
 nas-metrics.workspace = true
 nas-protocol = { workspace = true, features = ["openapi"] }
 sqlx.workspace = true
@@ -25,6 +26,7 @@ unicode-script.workspace = true
 utoipa.workspace = true
 
 [dev-dependencies]
+tempfile = "3.27.0"
 serde_json.workspace = true
 sqlx = { workspace = true, features = ["macros", "migrate"] }
 tokio = { workspace = true, features = ["macros", "rt"] }

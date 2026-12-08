@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/nas-core",
+    "crates/nas-files",
     "crates/nas-metrics",
     "crates/nas-protocol",
     "crates/nas-api",
@@ -19,6 +20,7 @@ publish = false
 [workspace.dependencies]
 nas-api = { path = "crates/nas-api" }
 nas-core = { path = "crates/nas-core" }
+nas-files = { path = "crates/nas-files" }
 nas-metrics = { path = "crates/nas-metrics" }
 nas-protocol = { path = "crates/nas-protocol" }
 argon2 = { version = "0.5.3", default-features = false, features = ["std", "password-hash"] }
@@ -34,7 +36,7 @@ ipnet = "2.12.3"
 thiserror = "2.0.21"
 tokio = "1.54.1"
 tokio-stream = { version = "0.1.19", features = ["sync"] }
-tokio-util = { version = "0.7.20", features = ["rt"] }
+tokio-util = { version = "0.7.20", features = ["io", "rt"] }
 tracing = "0.1.44"
 unicode-script = "0.5.9"
 utoipa = "5.5.0"

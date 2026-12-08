@@ -542,3 +542,22 @@ WASM 前端：
 `NASD_METRICS_INTERVAL_SECONDS` 接受 2 到 60 秒，默认 5 秒。普通请求和 SSE 复用同一缓存，文件采集放在阻塞线程，活跃连接按需采样。概览首次进入拉取快照，浏览器自动重连后由服务端立即发送完整快照，离开概览或登出时关闭指标连接。CPU 和内存图各保留最近 30 个样本。刷新按钮支持鼠标、键盘与触控，屏幕阅读器可以查看最新文本摘要，自动更新不会反复打断播报。
 
 2026-12-08，`mise run check` 和 `mise run release` 通过。在 NAS 临时实例核对磁盘、网卡、7 个温度读数与服务状态；在 Windows 无头 Chrome 158 验证桌面及 390 CSS 像素布局、键盘和触摸刷新、主动重启服务后的原页面重连，以及离开概览释放 SSE。中文 IME 与同源文件传输回归通过。正式服务部署待授权。 [验收报告](../acceptance/m3-final-20261208/ACCEPTANCE.md) [完整构建摘要](../acceptance/m3-final-20261208/release.sha256)
+
+## 12. 文件中心（M4）
+
+`nas-files` 负责共享根目录内的全部文件操作。所有请求路径都是相对根目录的字符串，解析时拒绝 `.`、`..`、空段与内部保留目录，并逐级 `lstat` 拒绝任何符号链接，因此无法借链接逃逸根目录。根目录在启动时 canonicalize，配置错误会直接导致 `nasd` 启动失败。
+
+| 能力 | 实现 |
+| --- | --- |
+| 浏览 | `GET /api/v1/files`，按名称/大小/时间排序，每页最多 200 项，默认 100。 |
+| 预览 | `GET /api/v1/files/preview`，文本最多读取 64 KiB，二进制返回说明。 |
+| 下载 | `GET /api/v1/files/download`，`ReaderStream` 流式输出，不整体读取。 |
+| 变更 | `POST /files` 建目录、`/files/rename`、`/files/move`、`/files/copy`、`DELETE /files` 入回收站。 |
+| 回收站 | `GET /files/trash`、`POST /files/trash/restore`、`DELETE /files/trash/{id}`；条目位于根目录 `.nas-trash`，元数据记录原路径。 |
+| 上传 | `POST /files/uploads` 建立会话，`PUT /files/uploads/{id}?offset=` 追加 4 MiB 分片，`POST .../commit` 刷盘后原子重命名，`DELETE` 取消。 |
+
+写操作拒绝只读账号并记录审计（`file.mkdir/rename/move/copy/trash/restore/purge/upload*`）。临时文件位于根目录 `.nas-uploads`，与目标同一文件系统，保证提交时可原子重命名；取消或失败会删除临时文件，提交前目标路径不可见。
+
+2026-12-08 验收：64 MiB 分片上传期间 `nasd` 常驻内存零增长（29532→29536 KiB），提交后 SHA-256 一致且无临时残留；偏移错位返回 409；路径逃逸与符号链接返回 422；只读账号 403；回收站删除/恢复、重命名/复制/移动、文本预览与下载校验通过。无头 Chrome 验证文件页列表、目录进入、预览播报与 390 CSS 像素布局。 [验收报告](../acceptance/m4-20261208/ACCEPTANCE.md) [HTTP 记录](../acceptance/m4-20261208/http-result.json)
+
+已知缺口：自动化脚本无法激活工具栏“新建目录/重命名/上传/删除”行内按钮（行内“预览/选择”可正常触发），这些操作已由 HTTP 端到端覆盖，浏览器按钮激活待人工确认。正式服务未安装本次 release，部署待授权。

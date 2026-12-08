@@ -14,6 +14,7 @@ const DB_PATH_ENV: &str = "NASD_DB_PATH";
 const PRIVD_SOCKET_ENV: &str = "NASD_PRIVD_SOCKET";
 const AUDIT_RETENTION_ENV: &str = "NASD_AUDIT_RETENTION_DAYS";
 const DEFAULT_AUDIT_RETENTION_DAYS: u32 = 90;
+const FILES_ROOT_ENV: &str = "NASD_FILES_ROOT";
 const METRICS_INTERVAL_ENV: &str = "NASD_METRICS_INTERVAL_SECONDS";
 const TRUSTED_PROXIES_ENV: &str = "NASD_TRUSTED_PROXIES";
 
@@ -24,6 +25,8 @@ pub struct Config {
     pub database: PathBuf,
     pub privd_socket: Option<PathBuf>,
     pub audit_retention_days: u32,
+    /// 文件中心的共享根目录；未配置时不提供文件接口。
+    pub files_root: Option<std::path::PathBuf>,
     pub metrics_interval: std::time::Duration,
     pub trusted_proxies: Vec<ipnet::IpNet>,
 }
@@ -58,6 +61,7 @@ impl Config {
                 .unwrap_or_else(|| PathBuf::from(".nasd/nasd.sqlite3")),
             privd_socket: optional_path(PRIVD_SOCKET_ENV)?,
             audit_retention_days: audit_retention_days()?,
+            files_root: optional_path(FILES_ROOT_ENV)?,
             metrics_interval: metrics_interval()?,
             trusted_proxies: trusted_proxies()?,
         })

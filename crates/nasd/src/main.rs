@@ -3,6 +3,7 @@ mod database;
 use std::{env, error::Error, io, net::SocketAddr, process::ExitCode, time::Duration};
 
 use nas_core::Config;
+use nas_files::Root;
 use sqlx::SqlitePool;
 use tokio::{
     net::TcpListener,
@@ -52,6 +53,19 @@ async fn run() -> Result<(), Box<dyn Error>> {
     }
     let terminate = signal(SignalKind::terminate())?;
     let listener = TcpListener::bind(config.listen).await?;
+    let files_root = match &config.files_root {
+        Some(path) => match Root::new(path) {
+            Ok(root) => Some(root),
+            Err(error) => {
+                tracing::error!(path = %path.display(), %error, "文件中心共享根目录不可用");
+                return Err(error.into());
+            }
+        },
+        None => {
+            tracing::info!("未配置 NASD_FILES_ROOT，文件接口将以 503 响应");
+            None
+        }
+    };
     let database = database::open(&config.database).await?;
     if let Err(error) = nas_api::recover_interrupted_jobs(&database).await {
         tracing::error!(error = %error, "无法恢复重启前的任务状态");
@@ -76,6 +90,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
             interval: config.metrics_interval,
             shutdown: shutdown.clone(),
         },
+        files_root,
     );
     let router = match config.web_dist {
         Some(dist) => router.fallback_service(ServeDir::new(dist)),

@@ -4,6 +4,7 @@ mod access;
 mod audit;
 mod auth;
 mod error;
+mod files;
 mod jobs;
 mod metrics;
 mod system;
@@ -18,19 +19,23 @@ use std::{
 
 use axum::{
     Json, Router,
-    extract::{Request, State},
+    extract::{DefaultBodyLimit, Request, State},
     http::{HeaderMap, Method, header::HOST, header::ORIGIN},
     middleware::{self, Next},
     response::Response,
     routing::{delete, get, patch, post},
 };
+use nas_files::Root;
 use nas_protocol::{
     AUDIT_PATH, AuditEventSummary, AuditOutcome, AuditResponse, AuthStatusResponse,
     BootstrapRequest, ChangePasswordRequest, CreateJobRequest, CreateUserRequest, ErrorCode,
-    ErrorDetail, ErrorResponse, HEALTH_PATH, HealthResponse, HealthStatus, JobState, JobSummary,
-    JobsResponse, LoginRequest, PruneAuditRequest, PruneAuditResponse, RevokedSessionsResponse,
-    SessionInfo, SessionResponse, SessionsResponse, SystemMetricsResponse, USERS_PATH,
-    UpdateUserRequest, UserRole, UserSummary, UsersResponse,
+    ErrorDetail, ErrorResponse, FileEntry, FileKind, FilesResponse, HEALTH_PATH, HealthResponse,
+    HealthStatus, JobState, JobSummary, JobsResponse, ListOrder, ListSort, LoginRequest,
+    PathRequest, PreviewKind, PreviewResponse, PruneAuditRequest, PruneAuditResponse,
+    RenameRequest, RevokedSessionsResponse, SessionInfo, SessionResponse, SessionsResponse,
+    SystemMetricsResponse, TransferRequest, TrashEntry, TrashResponse, USERS_PATH,
+    UpdateUserRequest, UploadChunkResponse, UploadStartRequest, UploadStartResponse,
+    UploadStatusResponse, UserRole, UserSummary, UsersResponse,
 };
 use sqlx::SqlitePool;
 use tokio_util::sync::CancellationToken;
@@ -57,6 +62,7 @@ struct ApiState {
     events: tokio::sync::broadcast::Sender<JobSummary>,
     privd_socket: Option<PathBuf>,
     trusted_proxies: Vec<ipnet::IpNet>,
+    files: files::FileService,
     metrics: Arc<metrics::MetricsSource>,
     service_monitor: Arc<system::ServiceMonitor>,
     monitoring: MonitoringOptions,
@@ -95,7 +101,7 @@ fn resolve_client_ip(peer: SocketAddr, headers: &HeaderMap, trusted: &[ipnet::Ip
 }
 
 pub fn router(version: &'static str, database: SqlitePool) -> Router {
-    router_with_privd(version, database, None, Vec::new())
+    router_with_privd(version, database, None, Vec::new(), None)
 }
 
 pub fn router_with_privd(
@@ -103,6 +109,7 @@ pub fn router_with_privd(
     database: SqlitePool,
     privd_socket: Option<PathBuf>,
     trusted_proxies: Vec<ipnet::IpNet>,
+    files_root: Option<Root>,
 ) -> Router {
     router_with_monitoring(
         version,
@@ -110,6 +117,7 @@ pub fn router_with_privd(
         privd_socket,
         trusted_proxies,
         MonitoringOptions::default(),
+        files_root,
     )
 }
 
@@ -134,6 +142,7 @@ pub fn router_with_monitoring(
     privd_socket: Option<PathBuf>,
     trusted_proxies: Vec<ipnet::IpNet>,
     mut monitoring: MonitoringOptions,
+    files_root: Option<Root>,
 ) -> Router {
     monitoring.interval = monitoring
         .interval
@@ -145,6 +154,7 @@ pub fn router_with_monitoring(
         events,
         privd_socket,
         trusted_proxies,
+        files: files::FileService::new(files_root),
         metrics: Arc::new(metrics::MetricsSource::default()),
         service_monitor: Arc::new(system::ServiceMonitor::default()),
         monitoring,
@@ -160,6 +170,27 @@ pub fn router_with_monitoring(
         .route("/jobs/{id}", get(jobs::get))
         .route("/jobs/{id}/cancel", post(jobs::cancel))
         .route("/events", get(jobs::events))
+        .route(
+            "/files",
+            get(files::list).post(files::mkdir).delete(files::delete),
+        )
+        .route("/files/preview", get(files::preview))
+        .route("/files/download", get(files::download))
+        .route("/files/rename", post(files::rename))
+        .route("/files/move", post(files::move_to))
+        .route("/files/copy", post(files::copy))
+        .route("/files/trash", get(files::trash))
+        .route("/files/trash/restore", post(files::restore))
+        .route("/files/trash/{id}", delete(files::purge))
+        .route("/files/uploads", post(files::upload_start))
+        .route(
+            "/files/uploads/{id}",
+            get(files::upload_status)
+                .put(files::upload_chunk)
+                .delete(files::upload_cancel),
+        )
+        .route("/files/uploads/{id}/commit", post(files::upload_commit))
+        .layer(DefaultBodyLimit::max(8 * 1024 * 1024))
         .route(
             "/auth/sessions",
             get(auth::sessions).delete(auth::revoke_other_sessions),
@@ -273,6 +304,22 @@ async fn health(State(state): State<ApiState>) -> Result<Json<HealthResponse>, A
         jobs::get,
         jobs::cancel,
         jobs::events,
+        files::list,
+        files::preview,
+        files::download,
+        files::mkdir,
+        files::rename,
+        files::move_to,
+        files::copy,
+        files::delete,
+        files::trash,
+        files::restore,
+        files::purge,
+        files::upload_start,
+        files::upload_chunk,
+        files::upload_status,
+        files::upload_commit,
+        files::upload_cancel,
         metrics::current,
         metrics::events,
         system::service_status,
@@ -302,6 +349,22 @@ async fn health(State(state): State<ApiState>) -> Result<Json<HealthResponse>, A
             JobSummary,
             JobState,
             SystemMetricsResponse,
+            FileEntry,
+            FilesResponse,
+            FileKind,
+            ListSort,
+            ListOrder,
+            PreviewResponse,
+            PreviewKind,
+            TrashEntry,
+            TrashResponse,
+            PathRequest,
+            RenameRequest,
+            TransferRequest,
+            UploadStartRequest,
+            UploadStartResponse,
+            UploadStatusResponse,
+            UploadChunkResponse,
             UserSummary,
             UserRole,
             ErrorResponse,
@@ -341,8 +404,10 @@ mod tests {
     use axum::extract::connect_info::MockConnectInfo;
     use nas_protocol::{
         AUTH_BOOTSTRAP_PATH, AUTH_LOGIN_PATH, AUTH_LOGOUT_PATH, AUTH_ME_PATH, AUTH_PASSWORD_PATH,
-        AUTH_SESSIONS_PATH, AUTH_STATUS_PATH, EVENTS_PATH, JOB_KIND_DATABASE_OPTIMIZE, JOBS_PATH,
-        SYSTEM_METRICS_PATH, SessionsResponse, SystemMetricsResponse,
+        AUTH_SESSIONS_PATH, AUTH_STATUS_PATH, EVENTS_PATH, FILE_TRASH_PATH, FILE_UPLOADS_PATH,
+        FILES_PATH, FilesResponse, JOB_KIND_DATABASE_OPTIMIZE, JOBS_PATH, SYSTEM_METRICS_PATH,
+        SessionsResponse, SystemMetricsResponse, TrashResponse, UploadChunkResponse,
+        UploadStartResponse,
     };
     use serde_json::json;
     use sqlx::sqlite::SqlitePoolOptions;
@@ -456,6 +521,7 @@ mod tests {
             database.clone(),
             None,
             vec!["127.0.0.1/32".parse()?],
+            None,
         )
         .layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
 
@@ -1191,6 +1257,228 @@ mod tests {
         Ok(())
     }
 
+    async fn app_with_root(
+        directory: &std::path::Path,
+    ) -> Result<Router, Box<dyn std::error::Error>> {
+        let database = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await?;
+        sqlx::migrate!("../../migrations").run(&database).await?;
+        Ok(router_with_monitoring(
+            "0.1.0",
+            database,
+            None,
+            Vec::new(),
+            MonitoringOptions::default(),
+            Some(Root::new(directory)?),
+        )
+        .layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 0)))))
+    }
+
+    fn put_chunk(cookie: &str, id: &str, offset: u64, body: &'static str) -> Request<Body> {
+        Request::builder()
+            .method(Method::PUT)
+            .uri(format!("{FILE_UPLOADS_PATH}/{id}?offset={offset}"))
+            .header(header::COOKIE, cookie)
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .body(Body::from(body))
+            .expect("构造上传请求")
+    }
+
+    #[tokio::test]
+    async fn files_require_session_and_block_traversal_and_readonly_writes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        std::fs::write(directory.path().join("notes.txt"), b"hello")?;
+        let app = app_with_root(directory.path()).await?;
+
+        assert_eq!(
+            send(&app, Request::get(FILES_PATH).body(Body::empty())?)
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let response = send(&app, bootstrap_request("admin", ADMIN_PASSWORD)).await;
+        let admin_cookie = session_cookie(&response);
+        let request = Request::get(FILES_PATH)
+            .header(header::COOKIE, &admin_cookie)
+            .body(Body::empty())?;
+        let response = send(&app, request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let listing: FilesResponse =
+            serde_json::from_slice(&to_bytes(response.into_body(), 65536).await?)?;
+        assert!(
+            listing
+                .entries
+                .iter()
+                .any(|entry| entry.name == "notes.txt")
+        );
+
+        let request = Request::get("/api/v1/files?path=..")
+            .header(header::COOKIE, &admin_cookie)
+            .body(Body::empty())?;
+        assert_eq!(
+            send(&app, request).await.status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+
+        let request = authed_json_request(
+            Method::POST,
+            USERS_PATH,
+            &admin_cookie,
+            json!({"username": "reader", "password": "r", "role": "readonly"}),
+        );
+        assert_eq!(send(&app, request).await.status(), StatusCode::OK);
+        let response = send(&app, login_request("reader", "r")).await;
+        let reader_cookie = session_cookie(&response);
+        let request = authed_json_request(
+            Method::POST,
+            FILES_PATH,
+            &reader_cookie,
+            json!({"path": "dir"}),
+        );
+        assert_eq!(send(&app, request).await.status(), StatusCode::FORBIDDEN);
+        let request = Request::get(FILES_PATH)
+            .header(header::COOKIE, &reader_cookie)
+            .body(Body::empty())?;
+        assert_eq!(send(&app, request).await.status(), StatusCode::OK);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn chunked_upload_is_atomic_and_cancel_cleans_the_temp_file()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let app = app_with_root(directory.path()).await?;
+        let response = send(&app, bootstrap_request("admin", ADMIN_PASSWORD)).await;
+        let cookie = session_cookie(&response);
+
+        let request = authed_json_request(
+            Method::POST,
+            FILE_UPLOADS_PATH,
+            &cookie,
+            json!({"path": "plan.txt"}),
+        );
+        let response = send(&app, request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let started: UploadStartResponse =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await?)?;
+        assert_eq!(started.received, 0);
+        assert!(!directory.path().join("plan.txt").exists());
+
+        let response = send(&app, put_chunk(&cookie, &started.id, 0, "hello ")).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = send(&app, put_chunk(&cookie, &started.id, 6, "world")).await;
+        let chunk: UploadChunkResponse =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await?)?;
+        assert_eq!(chunk.received, 11);
+        // 偏移不连续时拒绝，避免内容错位。
+        assert_eq!(
+            send(&app, put_chunk(&cookie, &started.id, 3, "x"))
+                .await
+                .status(),
+            StatusCode::CONFLICT
+        );
+        assert!(
+            !directory.path().join("plan.txt").exists(),
+            "提交前不能出现目标文件"
+        );
+
+        let request = Request::post(format!("{FILE_UPLOADS_PATH}/{}/commit", started.id))
+            .header(header::COOKIE, &cookie)
+            .body(Body::empty())?;
+        assert_eq!(send(&app, request).await.status(), StatusCode::OK);
+        assert_eq!(
+            std::fs::read(directory.path().join("plan.txt"))?,
+            b"hello world"
+        );
+        let uploads = directory.path().join(".nas-uploads");
+        assert_eq!(
+            std::fs::read_dir(&uploads)?.count(),
+            0,
+            "提交后临时文件应被移走"
+        );
+
+        let request = authed_json_request(
+            Method::POST,
+            FILE_UPLOADS_PATH,
+            &cookie,
+            json!({"path": "cancel.bin"}),
+        );
+        let response = send(&app, request).await;
+        let started: UploadStartResponse =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await?)?;
+        send(&app, put_chunk(&cookie, &started.id, 0, "partial")).await;
+        let request = Request::delete(format!("{FILE_UPLOADS_PATH}/{}", started.id))
+            .header(header::COOKIE, &cookie)
+            .body(Body::empty())?;
+        assert_eq!(send(&app, request).await.status(), StatusCode::NO_CONTENT);
+        assert!(!directory.path().join("cancel.bin").exists());
+        assert_eq!(
+            std::fs::read_dir(&uploads)?.count(),
+            0,
+            "取消后临时文件应删除"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn delete_moves_to_trash_and_download_streams_the_file()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        std::fs::write(directory.path().join("report.md"), b"# report")?;
+        let app = app_with_root(directory.path()).await?;
+        let response = send(&app, bootstrap_request("admin", ADMIN_PASSWORD)).await;
+        let cookie = session_cookie(&response);
+
+        let request = Request::get("/api/v1/files/download?path=report.md")
+            .header(header::COOKIE, &cookie)
+            .body(Body::empty())?;
+        let response = send(&app, request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(
+            response.headers()[header::CONTENT_DISPOSITION]
+                .to_str()?
+                .contains("report.md")
+        );
+        assert_eq!(
+            &to_bytes(response.into_body(), 4096).await?[..],
+            b"# report"
+        );
+
+        let request = Request::delete("/api/v1/files?path=report.md")
+            .header(header::COOKIE, &cookie)
+            .body(Body::empty())?;
+        let response = send(&app, request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let trashed: nas_protocol::TrashEntry =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await?)?;
+        assert!(!directory.path().join("report.md").exists());
+
+        let request = Request::get(FILE_TRASH_PATH)
+            .header(header::COOKIE, &cookie)
+            .body(Body::empty())?;
+        let response = send(&app, request).await;
+        let trash: TrashResponse =
+            serde_json::from_slice(&to_bytes(response.into_body(), 8192).await?)?;
+        assert_eq!(trash.entries.len(), 1);
+        assert_eq!(trash.entries[0].id, trashed.id);
+
+        let request = authed_json_request(
+            Method::POST,
+            "/api/v1/files/trash/restore",
+            &cookie,
+            json!({"path": trashed.id}),
+        );
+        assert_eq!(send(&app, request).await.status(), StatusCode::OK);
+        assert_eq!(
+            std::fs::read(directory.path().join("report.md"))?,
+            b"# report"
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn metrics_stream_is_authenticated_and_stops_on_shutdown()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -1208,6 +1496,7 @@ mod tests {
                 interval: Duration::from_secs(2),
                 shutdown: shutdown.clone(),
             },
+            None,
         )
         .layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 0))));
         let unauthed = Request::get(SYSTEM_METRICS_EVENTS_PATH).body(Body::empty())?;

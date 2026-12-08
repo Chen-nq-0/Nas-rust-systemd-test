@@ -7,6 +7,7 @@ mod account;
 mod admin;
 mod auth;
 mod files;
+pub(crate) mod files_api;
 mod health;
 mod http;
 mod jobs;
@@ -102,6 +103,25 @@ pub(crate) enum RowActionKind {
     CreateUser,
     PruneAudit,
     RefreshMetrics,
+    FilesReload,
+    FilesUp,
+    FilesPrev,
+    FilesNext,
+    FilesToggleSort,
+    FilesMkdir,
+    FilesUpload,
+    FilesOpen(String),
+    FilesPreview(String),
+    FilesDownload(String),
+    FilesSelect(String),
+    FilesDelete(String),
+    FilesRename,
+    FilesMove,
+    FilesCopy,
+    FilesTrashToggle,
+    FilesRestore(String),
+    FilesPurge(String),
+    FilesCancelUpload,
 }
 
 pub(crate) fn events_sender() -> async_channel::Sender<PlatformEvent> {

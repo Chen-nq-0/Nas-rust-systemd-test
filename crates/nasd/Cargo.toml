@@ -9,6 +9,7 @@ tokio-util.workspace = true
 axum.workspace = true
 nas-api.workspace = true
 nas-core.workspace = true
+nas-files.workspace = true
 sqlx = { workspace = true, features = ["macros", "migrate"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "macros", "net", "rt", "signal", "time"] }

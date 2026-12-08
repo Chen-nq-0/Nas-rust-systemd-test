@@ -192,6 +192,15 @@ impl TextField {
         self.content.to_string()
     }
 
+    /// 由业务代码填入初始值，光标移到末尾。
+    pub(crate) fn set_text(&mut self, text: String, cx: &mut Context<Self>) {
+        self.content = text.into();
+        self.selected_range = self.content.len()..self.content.len();
+        self.selection_reversed = false;
+        self.marked_range = None;
+        cx.notify();
+    }
+
     pub(crate) fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.reset_content();
         window.notify_text_input_changed(&self.focus_handle);
