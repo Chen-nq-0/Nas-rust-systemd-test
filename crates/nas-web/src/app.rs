@@ -943,6 +943,9 @@ impl Prototype {
                         .flex()
                         .items_center()
                         .gap_2()
+                        .when(notice.level == NoticeLevel::Success, |row| {
+                            row.child(motion::success_check(18., shell::success()))
+                        })
                         .child(div().text_size(px(12.)).text_color(rgb(color)).child(label))
                         .child(div().text_size(px(13.)).child(notice.message.clone())),
                 ),

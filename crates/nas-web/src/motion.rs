@@ -7,8 +7,8 @@
 use std::{cell::RefCell, collections::HashMap, time::Duration};
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, Div, ElementId, IntoElement, div, prelude::*, px, rgb,
-    rgba,
+    Animation, AnimationExt, AnyElement, Bounds, Div, ElementId, IntoElement, LineCap, LineJoin,
+    Path, PathBuilder, PathStyle, Window, canvas, div, point, prelude::*, px, rgb, rgba,
 };
 
 use crate::{shell, theme};
@@ -259,6 +259,85 @@ pub(crate) fn working(label: &str) -> Div {
                 .child(div().text_sm().child(label.to_owned())),
         )
         .child(progress_bar())
+}
+
+/// 成功打勾：650ms 路径绘制；减少动效时直接画完。
+pub(crate) fn success_check(size: f32, color: u32) -> AnyElement {
+    let base = div().w(px(size)).h(px(size)).flex_none();
+    if theme::reduced_motion() {
+        return base
+            .child(
+                canvas(
+                    move |bounds, _, _| check_path(bounds, 1.0),
+                    move |_, path, window: &mut Window, _| {
+                        if let Some(path) = path {
+                            window.paint_path(path, rgb(color));
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .into_any_element();
+    }
+    base.child(
+        div().absolute().inset_0().child(
+            canvas(
+                move |bounds, _, _| check_path(bounds, 0.0),
+                move |_, _, _, _| (),
+            )
+            .absolute()
+            .inset_0()
+            .with_animation(
+                "nas-success-check",
+                Animation::new(Duration::from_millis(650)),
+                move |_, delta| {
+                    canvas(
+                        move |bounds, _, _| check_path(bounds, ease_out(delta)),
+                        move |_, path, window: &mut Window, _| {
+                            if let Some(path) = path {
+                                window.paint_path(path, rgb(color));
+                            }
+                        },
+                    )
+                    .absolute()
+                    .inset_0()
+                },
+            ),
+        ),
+    )
+    .into_any_element()
+}
+
+fn check_path(bounds: Bounds<gpui::Pixels>, progress: f32) -> Option<Path> {
+    let size = f32::from(bounds.size.width.min(bounds.size.height));
+    let x0 = f32::from(bounds.origin.x);
+    let y0 = f32::from(bounds.origin.y);
+    let p = |x: f32, y: f32| point(px(x0 + size * x), px(y0 + size * y));
+    let a = (0.22, 0.55);
+    let b = (0.42, 0.74);
+    let c = (0.78, 0.30);
+    let lerp = |start: (f32, f32), end: (f32, f32), t: f32| {
+        (
+            start.0 + (end.0 - start.0) * t,
+            start.1 + (end.1 - start.1) * t,
+        )
+    };
+    let mut builder = PathBuilder::stroke(px(2.2));
+    if let PathStyle::Stroke(options) = &mut builder.style {
+        options.line_cap = LineCap::Round;
+        options.line_join = LineJoin::Round;
+    }
+    builder.move_to(p(a.0, a.1));
+    if progress <= 0.45 {
+        let end = lerp(a, b, (progress / 0.45).clamp(0.0, 1.0));
+        builder.line_to(p(end.0, end.1));
+    } else {
+        builder.line_to(p(b.0, b.1));
+        let end = lerp(b, c, ((progress - 0.45) / 0.55).clamp(0.0, 1.0));
+        builder.line_to(p(end.0, end.1));
+    }
+    builder.build().ok()
 }
 
 /// Toast 入场：从右上滑入并淡入；减少动效时直接出现。
