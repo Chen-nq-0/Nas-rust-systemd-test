@@ -143,6 +143,9 @@
           'nas-shares-', 'nas-users-', 'nas-network-candidate-'
         ];
         var BUTTON_HINTS = ['submit', 'toggle', 'logout', 'prune', 'refresh', 'confirm-delete', 'cancel'];
+        var composing = false;
+        var proxy = null;
+
         function isField(id) {
           if (!id) return false;
           for (var i = 0; i < BUTTON_HINTS.length; i++) {
@@ -153,24 +156,80 @@
           }
           return false;
         }
-        var suppressFocusUntil = 0;
-        function proxy() { return document.getElementById('nas-ime'); }
-        function installSuppression() {
-          var ime = proxy();
-          if (!ime) {
-            window.setTimeout(installSuppression, 200);
-            return;
-          }
-          ime.addEventListener('focus', function () {
-            if (Date.now() < suppressFocusUntil) {
-              try { ime.blur(); } catch (e) {}
-              if (document.body && document.body.focus) {
-                try { document.body.focus({ preventScroll: true }); } catch (e) {}
-              }
+        function isPasswordField(id) {
+          return id.indexOf('password') >= 0 && id.indexOf('toggle') < 0;
+        }
+        function mirror() { return document.getElementById('nas-ime'); }
+        function ensureProxy() {
+          if (proxy) return proxy;
+          proxy = document.createElement('input');
+          proxy.id = 'nas-input-proxy';
+          proxy.setAttribute('autocomplete', 'off');
+          proxy.setAttribute('autocorrect', 'off');
+          proxy.setAttribute('autocapitalize', 'off');
+          proxy.setAttribute('spellcheck', 'false');
+          proxy.style.position = 'fixed';
+          proxy.style.opacity = '0.01';
+          proxy.style.border = '0';
+          proxy.style.padding = '0';
+          proxy.style.margin = '0';
+          proxy.style.width = '1px';
+          proxy.style.height = '1px';
+          proxy.style.fontSize = '16px';
+          proxy.style.pointerEvents = 'none';
+          proxy.style.zIndex = '0';
+          proxy.style.background = 'transparent';
+          document.body.appendChild(proxy);
+
+          proxy.addEventListener('compositionstart', function () { composing = true; });
+          proxy.addEventListener('compositionupdate', function () { composing = true; });
+          proxy.addEventListener('compositionend', function (event) {
+            composing = false;
+            suppressInputUntil = Date.now() + 120;
+            // 组合结束后元素值可能在同一任务稍后才稳定：用事件里的提交文本
+            // 覆盖一次，并在下一任务统一同步，避免中间态进入画布。
+            var committed = event.data;
+            if (typeof committed === 'string' && committed.length > 0) {
+              proxy.value = committed;
+            }
+            window.setTimeout(syncToMirror, 0);
+          });
+          var suppressInputUntil = 0;
+          proxy.addEventListener('input', function () {
+            if (!composing && Date.now() > suppressInputUntil) syncToMirror();
+          });
+          proxy.addEventListener('keydown', function (event) {
+            var ime = mirror();
+            if (!ime) return;
+            if (event.key === 'Enter') {
+              event.preventDefault();
+              ime.dispatchEvent(new InputEvent('beforeinput', {
+                bubbles: true, cancelable: true, inputType: 'insertLineBreak'
+              }));
+              return;
+            }
+            if (event.key.indexOf('Arrow') === 0 || event.key === 'Home' || event.key === 'End') {
+              ime.dispatchEvent(new KeyboardEvent('keydown', {
+                key: event.key, code: event.code, keyCode: event.keyCode,
+                bubbles: true, cancelable: true
+              }));
             }
           });
+          proxy.addEventListener('blur', function () {
+            var ime = mirror();
+            if (ime) { try { ime.blur(); } catch (e) {} }
+          });
+          return proxy;
         }
-        installSuppression();
+        function syncToMirror() {
+          var ime = mirror();
+          if (!ime || !proxy) return;
+          ime.value = proxy.value;
+          try { ime.setSelectionRange(proxy.selectionStart, proxy.selectionEnd); } catch (e) {}
+          ime.dispatchEvent(new InputEvent('input', {
+            bubbles: true, cancelable: false, inputType: 'insertText'
+          }));
+        }
         function fieldAt(x, y) {
           var nodes = document.querySelectorAll('.nas-canvas-control');
           for (var i = 0; i < nodes.length; i++) {
@@ -183,79 +242,45 @@
           }
           return null;
         }
-        function focusProxy(x, y) {
-          var ime = proxy();
+        function focusProxy(field, x, y) {
+          var ime = mirror();
           if (!ime) return false;
-          suppressFocusUntil = 0;
-          ime.style.position = 'fixed';
-          ime.style.left = Math.max(0, x - 8) + 'px';
-          ime.style.top = Math.max(0, y - 8) + 'px';
-          ime.style.width = '2px';
-          ime.style.height = '2px';
-          ime.style.opacity = '0';
-          ime.style.fontSize = '16px';
-          ime.style.pointerEvents = 'none';
-          ime.style.zIndex = '0';
-          try { ime.blur(); } catch (e) {}
-          try {
-            ime.focus({ preventScroll: true });
-          } catch (e) {
-            try { ime.focus(); } catch (e2) {}
-          }
-          return document.activeElement === ime;
+          var input = ensureProxy();
+          input.type = isPasswordField(field.id) ? 'password' : 'text';
+          input.value = ime.value;
+          try { input.setSelectionRange(ime.selectionStart || 0, ime.selectionEnd || 0); } catch (e) {}
+          input.style.left = Math.max(0, x - 8) + 'px';
+          input.style.top = Math.max(0, y - 8) + 'px';
+          try { input.focus({ preventScroll: true }); } catch (e) { try { input.focus(); } catch (e2) {} }
+          return document.activeElement === input;
         }
         var lastTouch = 0;
-        function guard() {
-          var now = Date.now();
-          if (now - lastTouch < 350) return false;
-          lastTouch = now;
-          return true;
-        }
         function handleTouch(event) {
-          if (!guard()) return;
+          var now = Date.now();
+          if (now - lastTouch < 250) return;
+          lastTouch = now;
           var point = (event.touches && event.touches[0]) || (event.changedTouches && event.changedTouches[0]);
           if (!point) return;
           var field = fieldAt(point.clientX, point.clientY);
           if (field) {
-            focusProxy(point.clientX, point.clientY);
-          } else {
-            // 空白处触摸：先让 GPUI 处理点击，再在同一任务末尾/下一帧收起键盘，
-            // 避免被 GPUI 的焦点恢复覆盖。
-            var ime = proxy();
-            if (ime) {
-              suppressFocusUntil = Date.now() + 1500;
-              try { ime.blur(); } catch (e) {}
-              document.body.setAttribute('tabindex', '-1');
-              try { document.body.focus({ preventScroll: true }); } catch (e) {}
-              var until = Date.now() + 900;
-              var timer = window.setInterval(function () {
-                if (Date.now() > until) {
-                  window.clearInterval(timer);
-                  return;
-                }
-                var active = document.activeElement;
-                if (active && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT')) {
-                  try { active.blur(); } catch (e) {}
-                  try { document.body.focus({ preventScroll: true }); } catch (e) {}
-                }
-              }, 50);
-            }
+            focusProxy(field, point.clientX, point.clientY);
+          } else if (proxy) {
+            try { proxy.blur(); } catch (e) {}
+            var ime = mirror();
+            if (ime) { try { ime.blur(); } catch (e) {} }
           }
         }
-        // 在 touchend/pointerup 的捕获阶段处理：仍属于用户手势，且晚于 GPUI 的
-        // touchstart 焦点切换，避免被覆盖；iOS 允许在 touchend 同步聚焦。
         document.addEventListener('touchend', handleTouch, { passive: true, capture: true });
         document.addEventListener('pointerup', function (event) {
-          if (event.pointerType === 'touch' || event.pointerType === 'pen') {
-            handleTouch(event);
+          if (event.pointerType === 'touch' || event.pointerType === 'pen' || event.pointerType === 'mouse') {
+            if (event.pointerType === 'mouse') {
+              var field = fieldAt(event.clientX, event.clientY);
+              if (field) focusProxy(field, event.clientX, event.clientY);
+            } else {
+              handleTouch(event);
+            }
           }
         }, { passive: true, capture: true });
-        document.addEventListener('keydown', function (event) {
-          if (event.key === 'Enter' && !event.shiftKey) {
-            var ime = proxy();
-            if (ime) window.setTimeout(function () { try { ime.blur(); } catch (e) {} }, 0);
-          }
-        }, true);
         if (window.visualViewport) {
           window.visualViewport.addEventListener('resize', function () {
             window.dispatchEvent(new Event('resize'));
@@ -264,7 +289,10 @@
         window.__nasInputProxy = {
           focus: focusProxy,
           fieldAt: fieldAt,
-          blur: function () { var ime = proxy(); if (ime) ime.blur(); }
+          blur: function () {
+            if (proxy) { try { proxy.blur(); } catch (e) {} }
+          },
+          input: function () { return proxy; }
         };
       })();
     </script>
