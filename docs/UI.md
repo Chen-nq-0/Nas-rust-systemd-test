@@ -217,3 +217,52 @@
 - 图标：`icons::nav_icon`，路径在 `nas-web/src/icons.rs` 内自绘。
 - 动效：`theme::motion_duration`；弹窗/确认使用统一组件逐步替换页内区块。
 - 无障碍：原生行内按钮、焦点轮廓、`prefers-reduced-motion` 与 `prefers-color-scheme` 均需尊重。
+
+---
+
+# 附录 A：UI v3「深色霓虹科技感」（2026-12-08 起）
+
+视觉稿 `mockup-v3.html`。落地范围：**登录页 + 概览页**已改造，其余页面待铺开。
+本节记录设计决策与 GPUI Web 的能力边界，避免后续重复试错。
+
+## A.1 设计语言
+
+- **深色为主**：近黑底 `#05060A`；浅色主题 `#F4F6FA` 作为备选。
+- **霓虹三原色**：青 `#22D3EE` → 蓝 `#3B82F6` → 紫 `#A78BFA`。
+- **语义色**：绿 `#34D399`、琥珀 `#FBBF24`、红 `#F87171`。
+- **表面**：面板 `#0F121B`（实色）、登录卡/弹窗 `#131722`、下沉区 `#0B0E15`。
+- **间距** 4px 栅格；**圆角** 4/6/8/11/14；**字号** 10–32 阶梯。
+
+令牌集中在 `crates/nas-web/src/theme.rs`（`V3_DARK` / `V3_LIGHT` / `theme::v3()`），
+绘制基元在 `crates/nas-web/src/neon.rs`。
+
+## A.2 与 v3 稿的差异（平台限制，非取舍）
+
+| v3 稿效果 | GPUI Web 实际 | 落地方式 |
+| --- | --- | --- |
+| `backdrop-filter: blur()` 毛玻璃面板 | **做不到**。`gpui_web` 的 `background_appearance()` 恒返回 `WindowBackgroundAppearance::Opaque`，`set_background_appearance` 是空函数；整屏画在不透明 Canvas 上，没有「读回已渲染像素再模糊」的通道 | 面板改**高不透明度实色**；弹窗遮罩用纯半透明黑 |
+| `radial-gradient` 径向光晕 | **不存在**。全树无 `radial_gradient`；`BackgroundTag` 只有 Solid / LinearGradient / PatternSlash / Checkerboard | 用**大 blur + 低透明度彩色 `BoxShadow`** 的无内容圆角矩形模拟 |
+| 三色线性渐变（青→蓝→紫） | **两色封顶**。`Background.colors` 是 `[LinearColorStop; 2]`，`linear_gradient(angle, from, to)` 只接两个色标；`LinearColorStop` 无 `From` 实现，须用 `linear_color_stop(color, pct)` | 按钮/Logo 用**两色**（青→蓝）；仅 1px 装饰线用 `paint_quad` **分段绘制三色** |
+| `transparent → highlight → transparent` 单条三段高光线 | 两色封顶 | 拆成**两段** flex：左半 `transparent→highlight`，右半 `highlight→transparent` |
+| 渐变文字 `background-clip: text` | **做不到**。`TextRun.color` 是单色 `Hsla`，无 text-clip | 标题纯色 `#E8EDF5` |
+| 标题 `drop-shadow` 发光 | **做不到**。全树无 `text_shadow`；`TextStyle` 无 shadow 字段；`box_shadow` 只按元素矩形轮廓模糊，不跟随字形 | 标题**不加发光**，靠字号与字重建立层级 |
+| 元素 `transform`（悬停位移/按下缩放） | 该 revision 无元素 transform | 用阴影增强 + 外发光表达悬停；按下用 `opacity` |
+
+## A.3 已实现的绘制基元（`neon.rs`）
+
+- `backdrop()` —— 44px 网格（canvas 逐行绘制，按行透明度递减形成顶部渐隐）+ 三处柔和光晕。
+- `top_highlight()` —— 面板顶部 1px 两段渐变高光线。
+- `tri_accent_line()` —— 登录卡顶部 2px 三色装饰线（canvas 分段 + 两端淡出）。
+- `brand_gradient(angle)` —— 两色线性渐变（青→蓝）。
+- `panel_shadow()` / `panel_hover_shadow()` / `button_glow()` —— 阴影与发光。
+- `pill(label, tone)` / `status_pill(label, tone)` / `breath_dot(tone)` —— 状态胶囊与呼吸点。
+
+## A.4 页面自查（v3）
+
+- [ ] 面板是实色 `#0F121B`，不是半透明——若看到透出网格，说明误用了旧 `bg()`。
+- [ ] 面板顶部有 1px 渐变高光线（中间亮两端淡）。
+- [ ] 登录卡顶部有三色装饰线，颜色过渡连续无接缝。
+- [ ] 按钮为青→蓝两色渐变 + 青色外发光，文字用深色 `#05121A` 保证对比度。
+- [ ] 标题为纯色，**没有**发光（平台限制，不要试图加）。
+- [ ] 无任何 `backdrop-filter` / `radial-gradient` / 渐变文字残留。
+- [ ] 深色主题下无 `#3A3A3C`、`#2C2C2E` 等旧 macOS 调色板残留。

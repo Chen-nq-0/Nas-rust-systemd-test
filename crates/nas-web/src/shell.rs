@@ -2,14 +2,16 @@
 
 use gpui::{Div, Font, FontFallbacks, FontWeight, Window, div, prelude::*, px, rgb};
 
-use crate::{platform::ServerStatus, theme};
+use crate::{neon, platform::ServerStatus, theme};
 
 pub(super) fn sidebar() -> u32 {
     theme::palette().sidebar
 }
+#[allow(dead_code)]
 pub(super) fn sidebar_highlight() -> u32 {
     theme::palette().sidebar_highlight
 }
+#[allow(dead_code)]
 pub(super) fn field() -> u32 {
     theme::palette().field
 }
@@ -28,6 +30,7 @@ pub(super) fn muted() -> u32 {
 pub(super) fn text() -> u32 {
     theme::palette().text
 }
+#[allow(dead_code)]
 pub(super) fn bg() -> u32 {
     theme::palette().bg
 }
@@ -89,6 +92,7 @@ pub(super) fn card_shadow() -> Vec<gpui::BoxShadow> {
     ]
 }
 
+#[allow(dead_code)]
 pub(super) fn hover_shadow() -> Vec<gpui::BoxShadow> {
     vec![
         gpui::BoxShadow::new(px(0.), px(12.), gpui::hsla(0., 0., 0., 0.12))
@@ -145,19 +149,14 @@ pub(super) fn layout(
     page: impl IntoElement,
 ) -> impl IntoElement {
     let compact = compact(window);
-    let status_color = match status {
-        ServerStatus::Ready(_) => success(),
-        ServerStatus::Unavailable => danger(),
-        _ => muted(),
-    };
     let sidebar = div()
         .flex()
         .flex_col()
         .flex_none()
         .gap_4()
         .p(px(16.))
-        .bg(rgb(sidebar()))
-        .border_color(rgb(sidebar_highlight()))
+        .bg(rgb(theme::v3().surface))
+        .border_color(rgb(theme::v3().hair))
         .when(compact, |sidebar| sidebar.w_full().border_b_1())
         .when(!compact, |sidebar| sidebar.w(px(216.)).border_r_1())
         .child(div().text_size(px(22.)).child("Rust NAS"))
@@ -180,35 +179,39 @@ pub(super) fn layout(
                 .border_color(rgb(border()))
                 .child(
                     div()
-                        .text_size(px(24.))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(theme::V3_FS_26))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(theme::v3().t1))
                         .child(title),
                 )
-                .child(
-                    div()
-                        .px(px(10.))
-                        .py(px(4.))
-                        .rounded_md()
-                        .bg(rgb(subtle()))
-                        .text_sm()
-                        .text_color(rgb(status_color))
-                        .child(status.label()),
-                ),
+                .child(neon::status_pill(
+                    status.label(),
+                    match status {
+                        ServerStatus::Ready(_) => neon::Tone::Green,
+                        ServerStatus::Unavailable => neon::Tone::Red,
+                        _ => neon::Tone::Muted,
+                    },
+                )),
         )
         .child(div().w_full().max_w(px(900.)).child(page));
+    let p = theme::v3();
     div()
         .id("prototype")
+        .relative()
         .size_full()
         .overflow_y_scroll()
-        .bg(rgb(bg()))
-        .text_color(rgb(text()))
+        .bg(rgb(p.bg))
+        .text_color(rgb(p.t1))
         .font(Font {
             family: "Inter".into(),
             fallbacks: Some(FontFallbacks::from_fonts(vec!["Noto Sans SC".to_owned()])),
             ..Default::default()
         })
+        // v3 背景层：44px 网格 + 三处柔和光晕（box-shadow 模拟 radial-gradient）。
+        .child(neon::backdrop())
         .child(
             div()
+                .relative()
                 .w_full()
                 .min_h(window.viewport_size().height)
                 .flex()

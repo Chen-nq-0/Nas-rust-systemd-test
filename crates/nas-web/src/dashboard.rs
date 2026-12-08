@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use gpui::{Div, div, prelude::*, px, rgb};
 use nas_protocol::{KeyServiceState, SystemMetricsResponse};
 
-use crate::{motion, platform, shell};
+use crate::{motion, neon, platform, theme};
 
 const HISTORY_LIMIT: usize = 30;
 
@@ -52,7 +52,7 @@ pub(crate) fn panels(
     )
     .child(trend(
         history.0.iter().map(|sample| sample.1),
-        shell::accent(),
+        theme::v3().accent,
     ));
     let memory_panel = value_panel(
         "内存 (RAM)",
@@ -65,7 +65,7 @@ pub(crate) fn panels(
     )
     .child(trend(
         history.0.iter().map(|sample| Some(sample.2)),
-        shell::success(),
+        theme::v3().green,
     ));
     let mut host = panel("主机信息")
         .child(reading("主机名", metrics.host_name.clone()))
@@ -179,27 +179,36 @@ fn pair(first: Div, second: Div, compact: bool) -> Div {
         .child(second)
 }
 
+/// v3 面板：实色底 + 细边框 + 圆角 + 阴影 + 顶部 1px 渐变高光线。
+///
+/// 悬停时阴影增强并叠一圈极淡青色外发光。GPUI 无元素 transform，
+/// 因此不做悬停位移（见 docs/UI.md 的平台限制说明）。
 fn panel(title: &'static str) -> Div {
+    let p = theme::v3();
     div()
+        .relative()
+        .overflow_hidden()
         .flex_1()
         .min_w(px(0.))
         .flex()
         .flex_col()
         .gap_3()
-        .p(px(16.))
-        .bg(rgb(shell::panel()))
+        .p(px(theme::V3_SPACE_4))
+        .bg(rgb(p.surface))
         .border_1()
-        .border_color(rgb(shell::border()))
-        .rounded_xl()
-        .shadow(shell::card_shadow())
+        .border_color(rgb(p.hair))
+        .rounded(px(theme::V3_RADIUS_XL))
+        .shadow(neon::panel_shadow())
         .hover(|mut style| {
-            style.box_shadow = Some(shell::hover_shadow());
+            style.box_shadow = Some(neon::panel_hover_shadow());
             style
         })
+        .child(neon::top_highlight())
         .child(
             div()
-                .text_size(px(17.))
+                .text_size(px(theme::V3_FS_17))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(p.t1))
                 .child(title),
         )
 }
@@ -208,8 +217,9 @@ fn value_panel(title: &'static str, value: String, detail: String) -> Div {
     panel(title)
         .child(
             div()
-                .text_size(px(24.))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_size(px(theme::V3_FS_26))
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(rgb(theme::v3().t1))
                 .child(value),
         )
         .child(muted(detail))
@@ -231,8 +241,8 @@ fn reading(label: impl Into<gpui::SharedString>, value: impl IntoElement) -> Div
 fn muted(text: impl Into<gpui::SharedString>) -> Div {
     div()
         .min_w(px(0.))
-        .text_size(px(12.))
-        .text_color(rgb(shell::muted()))
+        .text_size(px(theme::V3_FS_12))
+        .text_color(rgb(theme::v3().t2))
         .child(text.into())
 }
 
@@ -272,8 +282,8 @@ fn trend(values: impl Iterator<Item = Option<f64>>, accent: u32) -> Div {
             div()
                 .w_full()
                 .h(px(56.))
-                .bg(rgb(shell::subtle()))
-                .rounded(px(6.))
+                .bg(rgb(theme::v3().sunken))
+                .rounded(px(theme::V3_RADIUS_SM))
                 .overflow_hidden()
                 .child(body),
         )
@@ -290,13 +300,13 @@ fn service_status(state: &KeyServiceState) -> (String, u32) {
             active_state,
             sub_state,
         } => match active_state.as_str() {
-            "active" => ("运行中".to_owned(), shell::success()),
-            "inactive" => ("已停止".to_owned(), shell::muted()),
-            "failed" => ("失败".to_owned(), shell::danger()),
-            _ => (format!("{active_state} · {sub_state}"), shell::muted()),
+            "active" => ("运行中".to_owned(), theme::v3().green),
+            "inactive" => ("已停止".to_owned(), theme::v3().t2),
+            "failed" => ("失败".to_owned(), theme::v3().red),
+            _ => (format!("{active_state} · {sub_state}"), theme::v3().t2),
         },
-        KeyServiceState::NotFound => ("未安装".to_owned(), shell::muted()),
-        KeyServiceState::Unavailable => ("暂不可查询".to_owned(), shell::muted()),
+        KeyServiceState::NotFound => ("未安装".to_owned(), theme::v3().t2),
+        KeyServiceState::Unavailable => ("暂不可查询".to_owned(), theme::v3().t2),
     }
 }
 

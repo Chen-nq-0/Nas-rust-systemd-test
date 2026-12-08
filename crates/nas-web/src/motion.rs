@@ -11,7 +11,7 @@ use gpui::{
     Path, PathBuilder, PathStyle, Window, canvas, div, point, prelude::*, px, rgb, rgba,
 };
 
-use crate::{shell, theme};
+use crate::theme;
 
 const MAX_STAGGER: usize = 8;
 const PAGE_MS: u64 = 420;
@@ -90,7 +90,7 @@ pub(crate) fn nav_indicator(from: usize, to: usize) -> AnyElement {
         }))
         .h(px(row))
         .rounded_lg()
-        .bg(rgb(shell::accent()));
+        .bg(rgb(theme::v3().accent));
     if theme::reduced_motion() || from == to {
         return base.into_any_element();
     }
@@ -170,7 +170,7 @@ pub(crate) fn skeleton(width: f32, height: f32) -> AnyElement {
         .w(px(width))
         .h(px(height))
         .rounded_md()
-        .bg(rgb(shell::subtle()))
+        .bg(rgb(theme::v3().sunken))
         .overflow_hidden()
         .relative();
     if theme::reduced_motion() {
@@ -215,7 +215,7 @@ pub(crate) fn progress_bar() -> AnyElement {
         .w_full()
         .h(px(4.))
         .rounded_full()
-        .bg(rgb(shell::subtle()))
+        .bg(rgb(theme::v3().sunken))
         .overflow_hidden()
         .relative();
     if theme::reduced_motion() {
@@ -228,7 +228,7 @@ pub(crate) fn progress_bar() -> AnyElement {
                     .bottom(px(0.))
                     .w(px(160.))
                     .rounded_full()
-                    .bg(rgb(shell::accent())),
+                    .bg(rgb(theme::v3().accent)),
             )
             .into_any_element();
     }
@@ -240,7 +240,7 @@ pub(crate) fn progress_bar() -> AnyElement {
                 .bottom(px(0.))
                 .w(px(140.))
                 .rounded_full()
-                .bg(rgb(shell::accent()))
+                .bg(rgb(theme::v3().accent))
                 .with_animation(
                     "nas-progress-indeterminate",
                     Animation::new(Duration::from_millis(1200)).repeat(),
@@ -262,7 +262,7 @@ pub(crate) fn working(label: &str) -> Div {
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(pulse_dot(shell::accent()))
+                .child(pulse_dot(theme::v3().accent))
                 .child(div().text_sm().child(label.to_owned())),
         )
         .child(progress_bar())

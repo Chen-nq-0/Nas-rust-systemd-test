@@ -103,7 +103,171 @@ impl MotionMode {
     }
 }
 
+// ───────────────────────── UI v3「深色霓虹科技感」令牌 ─────────────────────────
+//
+// 与上面的 macOS 调色板并存：v3 面向深色霓虹方向，浅色作为备选。
+// 设计稿参考 `mockup-v3.html`，落地时按 GPUI Web 的实际能力做了三处调整：
+//
+// 1. 面板改为**高不透明度实色**（原 v3 稿用 `backdrop-filter` 模糊，GPUI Web 的
+//    `background_appearance()` 恒返回 `Opaque`，无 backdrop 通道，做不到）。
+// 2. 按钮与 Logo 的渐变**降为两色**：GPUI 的 `Background.colors` 是
+//    `[LinearColorStop; 2]`，写死两个色标。三色只在 1px 装饰线上用 canvas 分段绘制。
+// 3. 标题**不做渐变文字、不加发光**：`TextRun.color` 是单色且无 text-clip，
+//    全 gpui 树也没有 `text_shadow`；`box_shadow` 只按元素矩形模糊，不跟随字形。
+
+/// v3 霓虹三原色：青 → 蓝 → 紫。
+pub const NEON_CYAN: u32 = 0x22d3ee;
+pub const NEON_BLUE: u32 = 0x3b82f6;
+pub const NEON_VIOLET: u32 = 0xa78bfa;
+
+/// v3 语义色。
+pub const NEON_GREEN: u32 = 0x34d399;
+pub const NEON_AMBER: u32 = 0xfbbf24;
+pub const NEON_RED: u32 = 0xf87171;
+
+/// 4px 栅格间距。
+#[allow(dead_code)]
+pub const V3_SPACE_1: f32 = 4.;
+#[allow(dead_code)]
+pub const V3_SPACE_2: f32 = 8.;
+#[allow(dead_code)]
+pub const V3_SPACE_3: f32 = 12.;
+#[allow(dead_code)]
+pub const V3_SPACE_4: f32 = 16.;
+#[allow(dead_code)]
+pub const V3_SPACE_5: f32 = 20.;
+#[allow(dead_code)]
+pub const V3_SPACE_6: f32 = 24.;
+#[allow(dead_code)]
+pub const V3_SPACE_8: f32 = 32.;
+
+/// 圆角阶梯 4 / 6 / 8 / 11 / 14。
+#[allow(dead_code)]
+pub const V3_RADIUS_XS: f32 = 4.;
+pub const V3_RADIUS_SM: f32 = 6.;
+pub const V3_RADIUS_MD: f32 = 8.;
+pub const V3_RADIUS_LG: f32 = 11.;
+pub const V3_RADIUS_XL: f32 = 14.;
+
+/// 字号阶梯 10 / 11 / 12 / 13 / 14 / 17 / 20 / 26 / 32。
+#[allow(dead_code)]
+pub const V3_FS_10: f32 = 10.;
+pub const V3_FS_11: f32 = 11.;
+pub const V3_FS_12: f32 = 12.;
+pub const V3_FS_13: f32 = 13.;
+pub const V3_FS_14: f32 = 14.;
+pub const V3_FS_17: f32 = 17.;
+#[allow(dead_code)]
+pub const V3_FS_20: f32 = 20.;
+pub const V3_FS_26: f32 = 26.;
+#[allow(dead_code)]
+pub const V3_FS_32: f32 = 32.;
+
+/// 背景网格线间距（px）。
+pub const V3_GRID: f32 = 44.;
+
+/// v3 调色板。深色为主，浅色作为备选。
+///
+/// 部分字段在后续页面铺开时启用。
+#[allow(dead_code)]
+#[derive(Clone, Copy)]
+pub struct V3Palette {
+    /// 近黑底。
+    pub bg: u32,
+    /// 面板底（高不透明度实色，替代 v3 稿的毛玻璃）。
+    pub surface: u32,
+    /// 登录卡/弹窗底，比面板略亮一档形成层次。
+    pub surface_2: u32,
+    /// 输入框等下沉区。
+    pub sunken: u32,
+    /// 细边框。
+    pub hair: u32,
+    /// 强边框 / 高光线。
+    pub hair_2: u32,
+    /// 网格线颜色（已含透明度）。
+    pub grid: u32,
+    /// 主文字。
+    pub t1: u32,
+    /// 次文字。
+    pub t2: u32,
+    /// 弱文字 / 标签。
+    pub t3: u32,
+    /// 弹窗遮罩（纯半透明黑，不用 backdrop-filter）。
+    pub scrim: u32,
+    /// 主强调色（青）。
+    pub accent: u32,
+    /// 状态色。
+    pub green: u32,
+    pub amber: u32,
+    pub red: u32,
+    pub violet: u32,
+    /// 状态胶囊底色（已含低透明度）。
+    pub green_dim: u32,
+    pub cyan_dim: u32,
+    pub violet_dim: u32,
+    pub amber_dim: u32,
+    pub red_dim: u32,
+}
+
+/// v3 深色（默认）。
+pub const V3_DARK: V3Palette = V3Palette {
+    bg: 0x05060a,
+    surface: 0x0f121b,
+    surface_2: 0x131722,
+    sunken: 0x0b0e15,
+    hair: 0x1e2330,
+    hair_2: 0x2f3646,
+    grid: 0x0d0f16,
+    t1: 0xe8edf5,
+    t2: 0x8b96a8,
+    t3: 0x5a6478,
+    scrim: 0xc7020408,
+    accent: NEON_CYAN,
+    green: NEON_GREEN,
+    amber: NEON_AMBER,
+    red: NEON_RED,
+    violet: NEON_VIOLET,
+    green_dim: 0x2434d399,
+    cyan_dim: 0x2422d3ee,
+    violet_dim: 0x24a78bfa,
+    amber_dim: 0x24fbbf24,
+    red_dim: 0x24f87171,
+};
+
+/// v3 浅色（备选）。面板按决策用实色 `#FFFFFF`。
+pub const V3_LIGHT: V3Palette = V3Palette {
+    bg: 0xf4f6fa,
+    surface: 0xffffff,
+    surface_2: 0xffffff,
+    sunken: 0xf1f4f9,
+    hair: 0xe2e7ef,
+    hair_2: 0xcbd3df,
+    grid: 0x0a0f172a,
+    t1: 0x0f172a,
+    t2: 0x52627a,
+    t3: 0x8494ac,
+    scrim: 0xc60f172a,
+    accent: 0x0891b2,
+    green: 0x059669,
+    amber: 0xd97706,
+    red: 0xdc2626,
+    violet: 0x7c3aed,
+    green_dim: 0x1c059669,
+    cyan_dim: 0x1c0891b2,
+    violet_dim: 0x1c7c3aed,
+    amber_dim: 0x1ed97706,
+    red_dim: 0x1cdc2626,
+};
+
+/// 返回当前主题的 v3 调色板。
+pub fn v3() -> &'static V3Palette {
+    if dark() { &V3_DARK } else { &V3_LIGHT }
+}
+
 /// 统一的颜色令牌。新增颜色必须先进入本结构，避免页面散落硬编码。
+///
+/// 部分字段在 v3 改造后暂未被读取，保留以便其它页面回退或继续使用。
+#[allow(dead_code)]
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub bg: u32,

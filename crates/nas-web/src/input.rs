@@ -607,7 +607,7 @@ impl Element for TextFieldElement {
         };
 
         let (display_text, text_color) = if content.is_empty() {
-            (field.placeholder.clone(), rgb(crate::shell::muted()).into())
+            (field.placeholder.clone(), rgb(crate::theme::v3().t3).into())
         } else if masked {
             (
                 MASK_CHAR.repeat(content.chars().count()).into(),
@@ -675,7 +675,7 @@ impl Element for TextFieldElement {
                         point(text_left + cursor_position, bounds.top()),
                         size(px(2.), bounds.bottom() - bounds.top()),
                     ),
-                    rgb(crate::shell::accent()),
+                    rgb(crate::theme::v3().accent),
                 )),
             )
         } else {
@@ -691,7 +691,7 @@ impl Element for TextFieldElement {
                             bounds.bottom(),
                         ),
                     ),
-                    rgba(0x0000002e),
+                    rgba(crate::theme::v3().cyan_dim),
                 )),
                 None,
             )
@@ -771,27 +771,27 @@ impl Render for TextField {
             .h(px(36.))
             .px(px(12.))
             .rounded(px(8.))
-            .bg(rgb(crate::shell::field()))
+            .bg(rgb(crate::theme::v3().sunken))
             .border_1()
-            .border_color(rgb(crate::shell::border()))
-            .text_size(px(13.))
+            .border_color(rgb(crate::theme::v3().hair))
+            .text_size(px(crate::theme::V3_FS_14))
             .line_height(px(20.))
-            .text_color(rgb(crate::shell::text()))
+            .text_color(rgb(crate::theme::v3().t1))
             .focus(|mut style| {
-                // 聚焦：2px 系统蓝描边 + 浅蓝外发光，底色保持浅灰填充不变，
+                // 聚焦：1px 青色描边 + 青色外发光，底色保持下沉色不变，
                 // 避免用户名框与密码框在聚焦后出现两种底色。
-                let width = Some(gpui::AbsoluteLength::Pixels(px(2.)));
+                let width = Some(gpui::AbsoluteLength::Pixels(px(1.)));
                 style.border_widths = gpui::EdgesRefinement {
                     top: width,
                     right: width,
                     bottom: width,
                     left: width,
                 };
-                style.border_color = Some(rgb(crate::shell::accent()).into());
-                style.background = Some(rgb(crate::shell::field()).into());
+                style.border_color = Some(rgb(crate::theme::v3().accent).into());
+                style.background = Some(rgb(crate::theme::v3().sunken).into());
                 style.box_shadow = Some(vec![
-                    gpui::BoxShadow::new(px(0.), px(0.), gpui::hsla(0.61, 1.0, 0.5, 0.32))
-                        .blur_radius(px(8.)),
+                    gpui::BoxShadow::new(px(0.), px(0.), rgba(0x4d22d3ee).into())
+                        .blur_radius(px(10.)),
                 ]);
                 style
             })

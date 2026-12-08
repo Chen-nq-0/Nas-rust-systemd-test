@@ -22,6 +22,7 @@ use crate::input::{
     SelectAll, Submit, TEXT_FIELD_CONTEXT, TextField,
 };
 use crate::motion;
+use crate::neon;
 use crate::platform::{
     self, AuthProbe, PlatformEvent, RowActionKind, SelectedFile, ServerStatus, files_api, logs_api,
     network_api, shares_api, storage_api,
@@ -2062,15 +2063,17 @@ impl Prototype {
                 return div().into_any_element();
             }
         };
+        let p = theme::v3();
         let frame = |content: gpui::AnyElement| {
             div()
+                .relative()
                 .size_full()
                 .flex()
                 .items_center()
                 .justify_center()
-                .p(px(16.))
-                .bg(rgb(shell::bg()))
-                .text_color(rgb(shell::text()))
+                .p(px(theme::V3_SPACE_4))
+                .bg(rgb(p.bg))
+                .text_color(rgb(p.t1))
                 .font(gpui::Font {
                     family: "Inter".into(),
                     fallbacks: Some(gpui::FontFallbacks::from_fonts(vec![
@@ -2078,48 +2081,77 @@ impl Prototype {
                     ])),
                     ..Default::default()
                 })
-                .child(content)
+                // v3 背景层：44px 网格 + 三处柔和光晕（box-shadow 模拟）。
+                .child(neon::backdrop())
+                .child(
+                    div()
+                        .relative()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .w_full()
+                        .child(content),
+                )
                 .into_any_element()
         };
+        // v3 登录卡：实色底（surface_2，比面板略亮一档）+ 细边框 + 强阴影
+        // + 顶部 2px 三色装饰线。标题为纯色（GPUI 无 text-clip / text-shadow）。
         let mut card = div()
-            .w(px(380.))
+            .relative()
+            .overflow_hidden()
+            .w(px(392.))
             .max_w_full()
-            .p(px(28.))
+            .p(px(theme::V3_SPACE_8))
             .flex()
             .flex_col()
             .gap_3()
             .border_1()
-            .border_color(rgb(shell::border()))
-            .rounded(px(12.))
-            .bg(rgb(shell::panel()))
-            .shadow(shell::card_shadow())
+            .border_color(rgb(p.hair_2))
+            .rounded(px(theme::V3_RADIUS_XL))
+            .bg(rgb(p.surface_2))
+            .shadow(neon::panel_shadow())
+            .child(neon::tri_accent_line())
+            .child(
+                // 品牌行：Logo（两色渐变）+ 名称。
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .mb(px(theme::V3_SPACE_2))
+                    .child(
+                        div()
+                            .w(px(30.))
+                            .h(px(30.))
+                            .rounded(px(theme::V3_RADIUS_MD))
+                            .bg(neon::brand_gradient(150.))
+                            .shadow(neon::button_glow()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(theme::V3_FS_14))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.t1))
+                            .child("Rust NAS"),
+                    ),
+            )
             .child(
                 div()
-                    .text_size(px(24.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_size(px(theme::V3_FS_26))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(rgb(p.t1))
                     .child(title),
             )
             .child(
                 div()
-                    .text_size(px(13.))
-                    .text_color(rgb(shell::muted()))
+                    .text_size(px(theme::V3_FS_13))
+                    .text_color(rgb(p.t2))
                     .child(description.to_owned()),
             );
         if matches!(self.auth, AuthState::Setup | AuthState::Login) {
             card = card
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .child("用户名"),
-                )
+                .child(field_label("用户名"))
                 .child(self.username_field.clone())
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .child("密码"),
-                )
+                .child(field_label("密码"))
                 .child(self.password_field.clone())
                 .child(
                     control(
@@ -2137,7 +2169,7 @@ impl Prototype {
                 );
             if show_confirm {
                 card = card
-                    .child(div().text_sm().child("确认密码"))
+                    .child(field_label("确认密码"))
                     .child(self.confirm_field.clone());
             }
         }
@@ -2177,17 +2209,31 @@ impl Prototype {
                     .justify_center()
                     .min_h(px(48.))
                     .px(px(16.))
-                    .rounded(px(10.))
+                    .rounded(px(theme::V3_RADIUS_LG))
                     .bg(if self.auth_busy {
-                        rgb(shell::accent_soft_border())
+                        // 提交中：两色渐变淡出为低透明度，避免误以为可再次点击。
+                        neon::brand_gradient(100.).opacity(0.45)
                     } else {
-                        rgb(shell::accent())
+                        neon::brand_gradient(100.)
                     })
-                    .text_color(rgb(shell::accent_text()))
-                    .text_size(px(13.))
-                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .shadow(if self.auth_busy {
+                        Vec::new()
+                    } else {
+                        neon::button_glow()
+                    })
+                    .text_color(rgb(0x05121a))
+                    .text_size(px(theme::V3_FS_14))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .cursor_pointer()
-                    .hover(|style| style.bg(rgb(shell::accent_hover())))
+                    // 悬停加深：GPUI 无元素 transform，改用更强的外发光表达。
+                    .hover(|mut style| {
+                        style.box_shadow = Some(vec![
+                            gpui::BoxShadow::new(px(0.), px(0.), rgba(0x8a22d3ee).into())
+                                .blur_radius(px(22.))
+                                .spread_radius(px(0.)),
+                        ]);
+                        style
+                    })
                     .active(|style| style.opacity(0.9))
                     .child(if self.auth_busy {
                         "请稍候…".to_owned()
@@ -3459,6 +3505,16 @@ fn nav_control(
             .absolute()
             .inset_0(),
         )
+}
+
+/// v3 字段标签：小号、次级色、中等字重。
+fn field_label(label: &'static str) -> gpui::Div {
+    let p = theme::v3();
+    div()
+        .text_size(px(theme::V3_FS_12))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(rgb(p.t2))
+        .child(label)
 }
 
 fn control(id: &'static str, label: &'static str, current: bool) -> gpui::Stateful<gpui::Div> {
