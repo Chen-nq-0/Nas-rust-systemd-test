@@ -22,6 +22,28 @@ use crate::{ApiState, access, audit, error::ApiError, system};
 pub(crate) const NETWORK_SERVICE_UNITS: [&str; 3] =
     ["dae.service", "mihomo.service", "magpie.service"];
 
+/// 正式环境网络写路径开关。release 默认关闭（返回 404），仅 netns/维护窗口显式设
+/// `NASD_NETWORK_WRITE=1`；debug 构建默认开启以便测试与本地验收。
+fn network_write_allowed() -> bool {
+    static ALLOWED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ALLOWED.get_or_init(|| match std::env::var("NASD_NETWORK_WRITE") {
+        Ok(value) => matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        ),
+        Err(_) => cfg!(debug_assertions),
+    })
+}
+
+fn ensure_network_write() -> Result<(), ApiError> {
+    if network_write_allowed() {
+        Ok(())
+    } else {
+        // 正式环境永久只读：不暴露入口，也不提示内部流程。
+        Err(ApiError::NotFound)
+    }
+}
+
 #[utoipa::path(
     get,
     path = nas_protocol::NETWORK_OVERVIEW_PATH,
@@ -205,6 +227,7 @@ pub(crate) async fn preview(
     headers: HeaderMap,
     Json(request): Json<NetworkCandidatePreviewRequest>,
 ) -> Result<Json<NetworkCandidatePreviewResponse>, ApiError> {
+    ensure_network_write()?;
     access::require_admin(&current)?;
     let content =
         nas_network::networkd::render_candidate(&request.spec).map_err(ApiError::Validation)?;
@@ -285,6 +308,7 @@ pub(crate) async fn apply(
     headers: HeaderMap,
     Json(request): Json<NetworkConfigApplyRequest>,
 ) -> Result<Json<NetworkConfigApplyResponse>, ApiError> {
+    ensure_network_write()?;
     access::require_admin(&current)?;
     let source_ip = state.client_ip(address, &headers).to_string();
     // 二次确认：请求头必须逐字等于候选文件名，避免误触。
@@ -420,6 +444,7 @@ pub(crate) async fn confirm(
     headers: HeaderMap,
     Json(request): Json<NetworkConfigConfirmRequest>,
 ) -> Result<Json<NetworkConfigConfirmResponse>, ApiError> {
+    ensure_network_write()?;
     access::require_admin(&current)?;
     let source_ip = state.client_ip(address, &headers).to_string();
     let socket = require_privd(&state)?;
@@ -497,6 +522,7 @@ pub(crate) async fn rollback(
     headers: HeaderMap,
     Json(request): Json<NetworkConfigRollbackRequest>,
 ) -> Result<Json<NetworkConfigRollbackResponse>, ApiError> {
+    ensure_network_write()?;
     access::require_admin(&current)?;
     let source_ip = state.client_ip(address, &headers).to_string();
     let socket = require_privd(&state)?;
