@@ -3044,6 +3044,7 @@ dependencies = [
  "nas-files",
  "nas-metrics",
  "nas-protocol",
+ "nas-storage",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3105,6 +3106,16 @@ dependencies = [
  "serde",
  "serde_json",
  "utoipa",
+]
+
+[[package]]
+name = "nas-storage"
+version = "0.1.0"
+dependencies = [
+ "nas-protocol",
+ "serde_json",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]

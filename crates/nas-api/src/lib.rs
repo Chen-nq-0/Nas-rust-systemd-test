@@ -7,6 +7,7 @@ mod error;
 mod files;
 mod jobs;
 mod metrics;
+mod storage;
 mod system;
 mod users;
 
@@ -63,6 +64,7 @@ struct ApiState {
     privd_socket: Option<PathBuf>,
     trusted_proxies: Vec<ipnet::IpNet>,
     files: files::FileService,
+    storage: Arc<nas_storage::Sysfs>,
     metrics: Arc<metrics::MetricsSource>,
     service_monitor: Arc<system::ServiceMonitor>,
     monitoring: MonitoringOptions,
@@ -155,6 +157,7 @@ pub fn router_with_monitoring(
         privd_socket,
         trusted_proxies,
         files: files::FileService::new(files_root),
+        storage: Arc::new(nas_storage::Sysfs::default()),
         metrics: Arc::new(metrics::MetricsSource::default()),
         service_monitor: Arc::new(system::ServiceMonitor::default()),
         monitoring,
@@ -198,6 +201,8 @@ pub fn router_with_monitoring(
         .route("/auth/sessions/{id}", delete(auth::revoke_session))
         .route("/auth/password", post(auth::change_password))
         .route("/users/{id}", patch(users::update).delete(users::delete))
+        .route("/storage/disks", get(storage::disks))
+        .route("/storage/disks/{name}/smart", get(storage::smart))
         .route("/system/metrics", get(metrics::current))
         .route("/system/metrics/events", get(metrics::events))
         .route("/system/services/{unit}", get(system::service_status))
@@ -321,6 +326,8 @@ async fn health(State(state): State<ApiState>) -> Result<Json<HealthResponse>, A
         files::upload_commit,
         files::upload_cancel,
         metrics::current,
+        storage::disks,
+        storage::smart,
         metrics::events,
         system::service_status,
     ),
@@ -349,6 +356,10 @@ async fn health(State(state): State<ApiState>) -> Result<Json<HealthResponse>, A
             JobSummary,
             JobState,
             SystemMetricsResponse,
+            nas_protocol::DiskInfo,
+            nas_protocol::PartitionInfo,
+            nas_protocol::DisksResponse,
+            nas_protocol::SmartHealth,
             FileEntry,
             FilesResponse,
             FileKind,

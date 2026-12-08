@@ -4,6 +4,7 @@ members = [
     "crates/nas-files",
     "crates/nas-metrics",
     "crates/nas-protocol",
+    "crates/nas-storage",
     "crates/nas-api",
     "crates/nasd",
     "crates/nas-privd",
@@ -23,6 +24,7 @@ nas-core = { path = "crates/nas-core" }
 nas-files = { path = "crates/nas-files" }
 nas-metrics = { path = "crates/nas-metrics" }
 nas-protocol = { path = "crates/nas-protocol" }
+nas-storage = { path = "crates/nas-storage" }
 argon2 = { version = "0.5.3", default-features = false, features = ["std", "password-hash"] }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }

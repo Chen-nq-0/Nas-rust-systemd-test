@@ -18,6 +18,7 @@ pub const JOBS_PATH: &str = "/api/v1/jobs";
 pub const EVENTS_PATH: &str = "/api/v1/events";
 pub const JOB_KIND_DATABASE_OPTIMIZE: &str = "database.optimize";
 pub const SYSTEM_SERVICES_PATH: &str = "/api/v1/system/services";
+pub const STORAGE_DISKS_PATH: &str = "/api/v1/storage/disks";
 pub const FILES_PATH: &str = "/api/v1/files";
 pub const FILE_UPLOADS_PATH: &str = "/api/v1/files/uploads";
 pub const FILE_TRASH_PATH: &str = "/api/v1/files/trash";
@@ -368,6 +369,46 @@ pub struct UploadStatusResponse {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UploadChunkResponse {
     pub received: u64,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PartitionInfo {
+    pub name: String,
+    pub size_bytes: u64,
+    pub filesystem: Option<String>,
+    pub uuid: Option<String>,
+    pub mount_point: Option<String>,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiskInfo {
+    pub name: String,
+    pub model: Option<String>,
+    pub serial: Option<String>,
+    pub size_bytes: u64,
+    pub rotational: bool,
+    pub removable: bool,
+    pub partitions: Vec<PartitionInfo>,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisksResponse {
+    pub disks: Vec<DiskInfo>,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SmartHealth {
+    pub device: String,
+    pub passed: Option<bool>,
+    pub temperature_celsius: Option<f64>,
+    pub power_on_hours: Option<u64>,
+    pub reallocated_sectors: Option<u64>,
+    pub percentage_used: Option<f64>,
+    pub message: Option<String>,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]

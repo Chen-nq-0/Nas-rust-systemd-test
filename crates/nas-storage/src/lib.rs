@@ -1,0 +1,217 @@
+//! 只读存储清单：块设备、分区、文件系统、UUID、挂载点与 SMART。
+
+mod smart;
+
+use std::{collections::BTreeMap, fs, io, path::Path};
+
+use nas_protocol::{DiskInfo, PartitionInfo, SmartHealth};
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum StorageError {
+    #[error("无法读取块设备信息")]
+    Directory(#[source] io::Error),
+}
+
+/// 块设备的 sysfs 根与挂载信息来源，测试可注入。
+#[derive(Clone, Debug)]
+pub struct Sysfs {
+    block: std::path::PathBuf,
+    mountinfo: std::path::PathBuf,
+    by_uuid: std::path::PathBuf,
+}
+
+impl Default for Sysfs {
+    fn default() -> Self {
+        Self {
+            block: "/sys/block".into(),
+            mountinfo: "/proc/self/mountinfo".into(),
+            by_uuid: "/dev/disk/by-uuid".into(),
+        }
+    }
+}
+
+impl Sysfs {
+    pub fn new(
+        block: impl Into<std::path::PathBuf>,
+        mountinfo: impl Into<std::path::PathBuf>,
+        by_uuid: impl Into<std::path::PathBuf>,
+    ) -> Self {
+        Self {
+            block: block.into(),
+            mountinfo: mountinfo.into(),
+            by_uuid: by_uuid.into(),
+        }
+    }
+}
+
+pub fn disks(sysfs: &Sysfs) -> Result<Vec<DiskInfo>, StorageError> {
+    let mounts = read_mounts(&sysfs.mountinfo);
+    let uuids = read_uuids(&sysfs.by_uuid);
+    let entries = fs::read_dir(&sysfs.block).map_err(StorageError::Directory)?;
+    let mut disks = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if skip(&name) {
+            continue;
+        }
+        let root = entry.path();
+        let Ok(size) = read_u64(&root.join("size")) else {
+            continue;
+        };
+        let mut partitions = Vec::new();
+        if let Ok(children) = fs::read_dir(&root) {
+            for child in children.flatten() {
+                let part = child.file_name().to_string_lossy().into_owned();
+                if !part.starts_with(&name) || part == name {
+                    continue;
+                }
+                let is_partition = child.path().join("partition").is_file();
+                let size = read_u64(&child.path().join("size"));
+                let (true, Ok(part_size)) = (is_partition, size) else {
+                    continue;
+                };
+                let key = format!("/dev/{part}");
+                partitions.push(PartitionInfo {
+                    name: part,
+                    size_bytes: part_size.saturating_mul(512),
+                    filesystem: mounts.get(&key).and_then(|(_, fs)| fs.clone()),
+                    uuid: uuids.get(&key).cloned(),
+                    mount_point: mounts.get(&key).and_then(|(mount, _)| mount.clone()),
+                });
+            }
+        }
+        partitions.sort_by(|a, b| a.name.cmp(&b.name));
+        disks.push(DiskInfo {
+            name: name.clone(),
+            model: read_trim(&root.join("device/model")),
+            serial: read_trim(&root.join("device/serial")),
+            size_bytes: size.saturating_mul(512),
+            rotational: read_u64(&root.join("queue/rotational")).unwrap_or(0) == 1,
+            removable: read_u64(&root.join("removable")).unwrap_or(0) == 1,
+            partitions,
+        });
+    }
+    disks.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(disks)
+}
+
+/// 校验设备名只含小写字母与数字，避免把用户输入拼成其他路径。
+pub fn valid_device(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 32
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+}
+
+fn skip(name: &str) -> bool {
+    ["loop", "ram", "zram", "dm-", "md"]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
+
+fn read_u64(path: &Path) -> io::Result<u64> {
+    fs::read_to_string(path)?
+        .trim()
+        .parse()
+        .map_err(|_| io::Error::other("字段不是数字"))
+}
+
+fn read_trim(path: &Path) -> Option<String> {
+    let value = fs::read_to_string(path).ok()?;
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_owned())
+}
+
+fn read_mounts(path: &Path) -> BTreeMap<String, (Option<String>, Option<String>)> {
+    let mut mounts = BTreeMap::new();
+    let Ok(data) = fs::read_to_string(path) else {
+        return mounts;
+    };
+    for line in data.lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let Some(separator) = fields.iter().position(|field| *field == "-") else {
+            continue;
+        };
+        let (Some(mount_point), Some(filesystem), Some(source)) = (
+            fields.get(4),
+            fields.get(separator + 1),
+            fields.get(separator + 2),
+        ) else {
+            continue;
+        };
+        if !source.starts_with("/dev/") {
+            continue;
+        }
+        mounts.insert(
+            (*source).to_owned(),
+            (
+                Some((*mount_point).to_owned()),
+                Some((*filesystem).to_owned()),
+            ),
+        );
+    }
+    mounts
+}
+
+fn read_uuids(path: &Path) -> BTreeMap<String, String> {
+    let mut uuids = BTreeMap::new();
+    let Ok(entries) = fs::read_dir(path) else {
+        return uuids;
+    };
+    for entry in entries.flatten() {
+        let uuid = entry.file_name().to_string_lossy().into_owned();
+        if let Ok(target) = fs::read_link(entry.path()) {
+            let resolved = target.to_string_lossy().into_owned();
+            let device = resolved.rsplit('/').next().unwrap_or_default().to_owned();
+            uuids.insert(format!("/dev/{device}"), uuid);
+        }
+    }
+    uuids
+}
+
+/// 读取单块设备的 SMART 健康摘要；`smartctl` 不存在或设备不支持时返回错误。
+pub use smart::SmartError;
+
+pub async fn smart(device: &str) -> Result<SmartHealth, smart::SmartError> {
+    smart::read(device).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mountinfo_and_uuid_links_are_mapped_to_device_paths() {
+        let dir = std::env::temp_dir().join(format!("nas-storage-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("目录");
+        let proc_dir = dir.join("proc");
+        std::fs::create_dir_all(&proc_dir).expect("目录");
+        std::fs::write(
+            proc_dir.join("mountinfo"),
+            "36 25 8:2 / / rw,relatime shared:1 - btrfs /dev/sda2 rw\n40 25 8:17 / /data rw shared:5 - xfs /dev/sdb1 rw\n",
+        )
+        .expect("写文件");
+        let by_uuid = dir.join("by-uuid");
+        std::fs::create_dir_all(&by_uuid).expect("目录");
+        std::os::unix::fs::symlink("../../sdb1", by_uuid.join("5f4b-4276")).expect("链接");
+
+        let mounts = read_mounts(&proc_dir.join("mountinfo"));
+        assert_eq!(mounts["/dev/sda2"].0.as_deref(), Some("/"));
+        assert_eq!(mounts["/dev/sda2"].1.as_deref(), Some("btrfs"));
+        let uuids = read_uuids(&by_uuid);
+        assert_eq!(uuids["/dev/sdb1"], "5f4b-4276");
+        std::fs::remove_dir_all(&dir).expect("清理");
+    }
+
+    #[test]
+    fn device_names_skip_virtual_block_devices() {
+        for name in ["loop0", "ram0", "zram0", "dm-0", "md0"] {
+            assert!(skip(name), "{name}");
+        }
+        for name in ["sda", "nvme0n1"] {
+            assert!(!skip(name), "{name}");
+        }
+    }
+}

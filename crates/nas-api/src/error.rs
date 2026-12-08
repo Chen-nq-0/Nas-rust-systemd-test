@@ -12,6 +12,7 @@ pub(crate) enum ApiError {
     PrivdUnavailable,
     FilesUnavailable,
     FilesIo,
+    StorageUnavailable,
     Unauthorized(&'static str),
     Forbidden(&'static str),
     Conflict(&'static str),
@@ -48,6 +49,11 @@ impl IntoResponse for ApiError {
                 StatusCode::SERVICE_UNAVAILABLE,
                 ErrorCode::ServiceUnavailable,
                 "文件中心未配置共享根目录".to_owned(),
+            ),
+            Self::StorageUnavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                ErrorCode::ServiceUnavailable,
+                "无法读取存储信息，请稍后重试".to_owned(),
             ),
             Self::FilesIo => (
                 StatusCode::INTERNAL_SERVER_ERROR,
