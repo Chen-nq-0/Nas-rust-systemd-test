@@ -140,30 +140,28 @@ M6 尚未实现：本文先固定身份模型、特权接口与安全边界，�
 - 任何一步都不允许把 SMB 密码写入命令行、审计、日志或 Git。
 - `smb.conf` 修改前必须备份；配置校验失败必须回滚，不接受“先写入再修复”。
 
-## 9. 实现状态与待补测清单（2026-12-08）
+## 9. 实现与实测结果（2026-12-08）
 
-无 root 部分已完成并提交：`8550e7f` 校验模型、`c015835` 协议、`d326460` privd 代码、`e03ad5e` API/审计、`a5fb5e7` 界面。
+Samba 4.25.1 已安装并启用；`smb.service` 监听 `lo` 与已核对的 LAN 接口 `enp1s0`。受控配置 `/etc/samba/rust-nas.conf` 由 `/etc/samba/smb.conf` 的固定 include 引入。
 
-- `nas-users` / `nas-shares`：用户名、组名、密码、共享名、共享路径、掩码校验与配置渲染，9 项单测。
-- 协议：`LinuxUsers`、`CreateLinuxUser`、`SetLinuxUserLocked`、`DeleteLinuxUser`、`SetSambaPassword`、`WriteShares`、`SambaStatus`，3 项序列化测试。
-- privd：固定 `/usr/bin/{useradd,usermod,userdel,smbpasswd,pdbedit,testparm,smbcontrol,systemctl}`、10 秒超时、4096 字节输出上限、密码只走 stdin、`share.write`/`linux_user.*`/`samba.password` 审计；配置先 `testparm` 再原子替换，reload 失败恢复备份。**代码未部署**。
-- API：共享 CRUD、Linux 用户创建/锁定/删除、SMB 密码；管理员校验、数据库回滚、失败审计；33 项 nas-api 测试通过（无 privd 时返回 503）。
-- 界面：共享列表/新建/删除确认、Linux 用户列表/创建/锁定/删除、SMB 密码两段式确认；wasm 检查与 Trunk release 构建通过。
+已实测通过（`/home/Agonie/acceptance/m6-final-20261208/`，最终一轮 `run-20261208130748-b887a0`：PASS 115 / FAIL 0 / SKIP 1 / INFO 3，其中 SKIP 为“日志级别不记录连接明细”的信息项、INFO 为“删除共享保留目录”等设计确认）：
 
-与设计的差异：
+- 受管账号：仅创建/操作带 `Rust NAS SMB account` 标记、nologin、无家目录的账号；普通 Linux 账号只读展示。
+- SMB 密码：`smbpasswd` 密码只经 stdin；`pdbedit -L` 可见账号；锁定通过 `smbpasswd -d` 同步禁用 SMB 登录，解锁恢复。
+- 共享组：`nas-smb-*` 组创建、成员加入与删除；配置以 `valid users = user, +group` 渲染。
+- 共享配置：候选配置在完整 `smb.conf` 下通过 `testparm` 后才原子替换；`smbcontrol smbd reload-config` 生效；删除共享只移除配置，目录保留。
+- 权限：共享根必须由 root 拥有、其他用户不可写、祖先目录不可被组/其他用户改名；ACL 非递归，`user:m6test:rwx` 授权后 SMB 写入成功，移除后写入失败。
+- 真实 SMB：授权用户上传/下载内容一致；未授权有效账号返回 ACCESS_DENIED；只读共享拒绝写入。
+- API：确认头 `X-NAS-Confirm`、`If-Match` 版本校验、待确认变更重试、管理员 RBAC、失败审计均通过。
+- 界面：共享编辑、权限面板、共享组管理已接入；浏览器渲染与本地校验见 M6 UI 记录。
 
-- Linux 锁定使用单个 `SetLinuxUserLocked { locked }`，不是两个 RPC。
-- `GET /api/v1/shares` 在 Samba 未安装时仍返回 200 与 `samba.installed=false`，便于展示已保存配置；写操作才返回 503。
-- 新增 migration `0006_shares.sql`（`shares` 表）。M6 部署必须执行迁移；M4/M5 部署不包含它。
-- privd unit 的 `ReadWritePaths` 需要追加 `/etc`（useradd 写 passwd/shadow/group）与 `/etc/samba`；unit 尚未修改，部署时一并处理。
+未覆盖/限制：
 
-### 待 samba 安装后补测（均未验证）
-
-1. `testparm -s` 成功路径与失败回滚：候选配置损坏时必须保留旧 `rust-nas.conf`。
-2. `smbcontrol all reload-config` 在 smbd 运行/停止两种状态下的行为。
-3. `smbpasswd -s -a` 真实设置密码，`pdbedit -L` 能列出账号。
-4. `useradd -M -U -s /usr/sbin/nologin`、`usermod -L/-U`、`userdel` 以 root 执行的完整路径。
-5. `smbclient` 以授权用户读写共享成功，未授权用户被拒绝；只读共享写入被拒绝。
-6. `systemctl show smb.service` 在未安装、active、inactive 三种状态下的 API 输出。
-7. privd unit 新 `ReadWritePaths` 与 `ProtectHome=yes` 下的实际行为。
-8. 浏览器端创建共享/删除/锁定/设置密码各人工点击一次。
+1. 未在浏览器中自动化点击写操作（创建/编辑/删除/ACL/密码），需人工确认一次。
+2. `testparm` 拒绝路径未在线上故意制造：API 校验会先拒绝非法配置；回滚代码路径已实现但未触发真实失败。
+3. privd 常驻单元仍沿用 M3 的窄权限；新增的 `ReadWritePaths`/能力与短生命周期账号单元仅在部署清单中，未应用到正式服务。
+4. 账号组归属（PUT `/linux-users/{name}/groups`）目前只有 API 与验收脚本使用，界面未提供编辑入口。
+5. SMB 密码轮转后旧会话可能短暂保持，取决于 Samba 会话表。
+6. 最终收尾明确了三处 API 语义（见 `docs/DECISIONS.md` D021）：创建同名账号/组返回
+   `409`，删除不存在的共享返回 `404`，ACL 权限接受 `r-x` 写法。验收脚本同时修正了
+   “与首次基线比较共享配置”的取样时机，以及随机账号名必须以字母开头（Linux 账号规则）。

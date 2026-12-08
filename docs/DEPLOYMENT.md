@@ -1,21 +1,22 @@
-# M4/M5 部署与回滚清单（待授权执行）
+# M4/M5/M6 部署与回滚清单（待授权执行）
 
-范围：把正式服务从 M3（`a0573b4`）升级到包含 M4 文件中心与 M5 存储中心的版本。
+范围：把正式服务从 M3（`a0573b4`）升级到包含 M4 文件中心、M5 存储中心与 M6 用户/共享的版本。
 本清单只描述步骤，**未执行**；所有 root 操作需要用户明确授权。
 
 ## 1. 前置检查
 
 - [ ] 用户批准本次部署与维护窗口。
-- [ ] **不要直接部署当前 main**：M6 代码（`8550e7f` 起）已并入但依赖 samba 的部分未验证，且新增 migration `0006`。M4/M5 部署应使用验收提交 `9d846ed` 构建；部署 M6 前先完成 samba 补测并更新本清单。
+- [ ] M6 已在 NAS 实测（Samba 4.25.1、migration `0006_shares.sql`、受管账号与 ACL）；部署时必须执行迁移并安装 samba。
 - [ ] 记录当前版本：`systemctl show nasd.service -p ActiveState -p ExecStart`，确认仍为 `a0573b4`。
 - [ ] 确认工作区干净且 `origin/main` 等于批准部署的提交：`git status --porcelain`、`git log --oneline -1`。
 - [ ] 重新构建并记录摘要（不要在部署时使用来历不明的二进制）：
       `mise run check && mise run release`，保存 `sha256sum target/release/nasd target/release/nas-privd`
       与 `crates/nas-web/dist` 的 wasm 文件名。
-- [ ] 确认 migrations 未变化（仍为 `0001`–`0005`）；M4/M5 不涉及 schema 变更。
+- [ ] 确认 migrations 为 `0001`–`0006`；M6 新增 `shares` 表。
 - [ ] 确认 `/data` 剩余空间足够存放备份（二进制约 13 MB、前端约 17 MB、数据库按实际大小）。
 - [ ] 确认 `/data/files` 不存在或为空（首次部署会创建，属主 `nasd:nasd`，权限 `0750`）。
 - [ ] 确认 `/data/mnt` 不存在（首次部署会创建，权限 `0755`）。
+- [ ] 确认已安装 samba（`pacman -Q samba`），`smb.service` 可用；安装脚本会校验 `smb.conf` 是否包含受控 include。
 - [ ] 记录当前监听与连接：`ss -ltnp | grep 8080`、`systemctl status nasd nas-privd`。
 
 ## 2. 备份（root）
@@ -45,7 +46,8 @@ sudo deploy/install.sh
 ```
 
 脚本行为：安装 `nasd`/`nas-privd` 到 `/usr/lib/rust-nas`，覆盖 `/usr/share/rust-nas/web`，
-安装两个 unit，创建 `nasd` 用户与 `/data/files`、`/data/mnt`，已存在的 `/etc/rust-nas/*.env` 不会被覆盖，
+安装两个 unit，创建 `nasd` 用户与 `/data/files`、`/data/mnt`、`/data/shares`，已存在的 `/etc/rust-nas/*.env` 不会被覆盖；
+若存在 samba，则校验 `smb.conf` 含受控 include，缺失时按模板创建（不覆盖已有配置）；
 最后执行 `systemd-analyze verify` 与 `daemon-reload`，**不启动服务**。
 
 - [ ] 核对 `systemctl cat nas-privd` 含 `CapabilityBoundingSet=CAP_CHOWN CAP_SYS_ADMIN CAP_SYS_RAWIO`、
@@ -53,7 +55,8 @@ sudo deploy/install.sh
 - [ ] 核对 `/etc/rust-nas/nasd.env` 的 `NASD_LISTEN`、`NASD_DB_PATH`、`NASD_WEB_DIST`、
       `NASD_PRIVD_SOCKET`、`NASD_FILES_ROOT=/data/files`；该文件为 `0640 root:nasd`，需 root 查看。
 - [ ] 核对 `/etc/rust-nas/privd.env` 的 `NAS_PRIVD_ALLOWED_UID` 等于 `id -u nasd`。
-- [ ] 核对 `/data/files` 属主与权限、`/data/mnt` 权限。
+- [ ] 核对 `/data/files` 属主与权限、`/data/mnt` 与 `/data/shares` 权限。
+- [ ] 核对 `/etc/samba/rust-nas.conf` 存在且 `testparm -s` 通过；`smb.service` 运行中。
 
 ## 4. 启动与验证
 
@@ -70,6 +73,7 @@ journalctl -u nas-privd -u nasd -n 50 --no-pager
 - [ ] `GET /api/v1/storage/disks/sda/smart` 返回真实 `passed` 与温度（此时 privd 为 root，
       不再出现 Permission denied）。
 - [ ] `GET /api/v1/files?path=` 返回共享根目录内容；管理员可创建并删除一个测试目录。
+- [ ] `GET /api/v1/shares` 返回 `samba.installed=true`；创建测试共享后 `testparm` 通过、`smbclient` 授权读写成功。
 - [ ] 局域网浏览器：登录、存储页渲染、SMART 查询、文件页浏览与上传/下载各一次。
 - [ ] 审计页能看到本次部署后的登录与文件操作记录。
 - [ ] 记录部署时间、提交、两个二进制与 wasm 的 sha256。
@@ -88,7 +92,7 @@ sudo systemctl daemon-reload
 sudo systemctl start nas-privd nasd
 ```
 
-- [ ] 数据库默认**不恢复**：M4/M5 没有 schema 变更，保留升级后的数据库可避免丢失会话与审计。
+- [ ] 数据库默认**不恢复**：旧版 `nasd` 会忽略新增的 `shares` 表，保留升级后的数据库可避免丢失会话与审计。
       只有在数据库损坏时才恢复 `$backup/nasd.sqlite3`，并明确告知会丢失升级后的会话与审计。
 - [ ] `/data/files` 与 `/data/mnt` 保留：前者是用户数据，后者是挂载根目录。
       仅当 `/data/mnt` 下没有挂载时才可删除。

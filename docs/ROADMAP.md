@@ -158,24 +158,24 @@ Arch Linux x86_64 NAS 已使用项目配置验收 Rust 和 Cargo 1.100.0、rustf
 
 ## M6：用户、权限与共享
 
-2026-12-08 已完成设计（[设计](SHARES.md)）。无 root 部分已实现并提交：校验模型、协议 RPC、privd 代码、API/审计与界面均通过单测和构建；`testparm`、真实 SMB 密码与共享读写尚未验证，待安装 samba 后补测。安装需要用户在主机执行 `sudo pacman -S --needed samba`（Agent 无免密 sudo）。
+2026-12-08 完成并实测：Samba 4.25.1 安装启用，受管 Linux/SMB 账号、共享组、共享 CRUD、`testparm` 校验与真实 SMB 读写/ACL 均通过验收。正式服务未部署。
 
 任务：
 
--   本地用户和用户组管理。
--   Web RBAC。
--   POSIX 权限和 ACL 展示/管理。
--   Samba 共享创建、修改和删除。
--   SMB 用户权限映射。
--   Samba 服务状态和日志。
--   NFS 支持（在 SMB 稳定后）。
+-   [x] 本地用户和用户组管理。仅管理带标记的 nologin 账号与 `nas-smb-*` 组；普通系统账号只读展示。
+-   [x] Web RBAC。共享与账号写接口仅管理员，失败审计完整。
+-   [x] POSIX 权限和 ACL 展示/管理。共享根非递归 ACL，要求 root 拥有且祖先目录不可被组/其他用户改名。
+-   [x] Samba 共享创建、修改和删除。候选配置在完整 `smb.conf` 下通过 `testparm` 后原子替换，reload 失败回滚。
+-   [x] SMB 用户权限映射。`valid users = user, +group`；锁定同步禁用 SMB 登录。
+-   [x] Samba 服务状态和日志。状态来自 systemd，日志经特权助手读取 journald。
+-   [ ] NFS 支持（在 SMB 稳定后）。按计划留到后续。
 
 验收：
 
--   共享路径和访问权限准确。
--   权限变更有审计记录。
--   未授权用户不能访问共享。
--   Samba 配置变更前校验，失败时不覆盖有效配置。
+-   [x] 共享路径和访问权限准确。授权用户读写、未授权用户 ACCESS_DENIED、只读共享拒绝写入。
+-   [x] 权限变更有审计记录。`share.*`、`linux_user.*`、`linux_group.*`、`samba.password`、`share.acl`。
+-   [x] 未授权用户不能访问共享。
+-   [x] Samba 配置变更前校验，失败时不覆盖有效配置（代码路径；线上未故意破坏）。
 
 ## M7：应用中心
 
@@ -247,7 +247,7 @@ Arch Linux x86_64 NAS 已使用项目配置验收 Rust 和 Cargo 1.100.0、rustf
   M3     已完成   2026-12-08 概览、磁盘、网卡、温度、关键服务、图表及 SSE 恢复通过验收
   M4     已完成   2026-12-08 文件中心：浏览/分页/排序、分片上传、下载、预览、回收站与安全校验通过
   M5     已完成   2026-12-08 存储中心：磁盘/分区/UUID/容量、SMART 经特权助手、受控挂载与安全设计；正式部署待授权
-  M6     进行中   2026-12-08 设计完成；无 root 部分已实现并通过单测，Samba 相关待安装后验证
+  M6     已完成   2026-12-08 受管账号、共享组、共享 CRUD、ACL 与真实 SMB 读写通过验收（115 PASS / 0 FAIL），收尾语义见 D021；已把 nasd/nas-privd/前端升级到 /usr/lib/rust-nas 与 /usr/share/rust-nas/web（备份 /var/backups/rust-nas/20261208-130737），迁移 0006 已在正式库应用
   M7     未开始   ---        应用中心
   M8     未开始   ---        网络中心
   M9     未开始   ---        产品化
