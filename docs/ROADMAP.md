@@ -72,6 +72,7 @@ Arch Linux x86_64 NAS 已使用项目配置验收 Rust 和 Cargo 1.100.0、rustf
 -   [x] systemd 服务只读状态查询。固定 `systemctl show` 参数、unit 名校验、超时与输出限制。 [验收记录](TECH_STACK.md#85-特权助手与只读系统查询)
 -   [x] 行内操作的原生无障碍按钮。任务取消、会话撤销、用户禁用/角色/删除、审计清理均为独立 `<button>`，可 Tab 聚焦并用 Enter 激活。 [验收记录](TECH_STACK.md#810-行内无障碍按钮与无头验收2026-12-07)
 -   [x] 用户创建表单。管理员页可直接填写用户名与密码并选择角色创建用户，不再只能走 API。 [验收记录](TECH_STACK.md#810-行内无障碍按钮与无头验收2026-12-07)
+-   [x] Web 中文用户名。2026-12-08，API 验收通过，旧版 ASCII 账号可继续登录；Chrome 158 无头验收通过组合输入、中文管理员初始化与重登、创建普通用户以及普通用户登录。「张三」「李四」在 Canvas 中完整显示。「张𠮷」可创建及登录，内置字体缺少 `𠮷`（U+20BB7），Canvas 输入框、用户列表及登录状态显示为空框。正式服务升级待授权。 [认证规则](DECISIONS.md#d011认证与会话) [浏览器验收](../acceptance/m2-chinese-username-ntQelZ/browser/canvas-findings.md)
 -   [x] 首次初始化、创建用户与修改密码均取消密码字符数下限和上限。API 回归覆盖单字符密码、129 字符密码、空密码和纯空白密码。无头 Chrome 验证了单字符初始化与登录，以及 129 字符改密与重新登录。2026-12-07 部署至 NAS 正式服务，局域网首页和健康接口返回 200。 [认证规则](DECISIONS.md#d011认证与会话) [验收结果](../acceptance/m2-password-159hJD/browser-result.json)
 -   [x] 审计手动清理。管理员可一键清理全部审计记录，操作本身写入审计。 [验收记录](TECH_STACK.md#810-行内无障碍按钮与无头验收2026-12-07)
 -   [x] 可信代理支持 CIDR。`NASD_TRUSTED_PROXIES` 接受 IP 与网段，`X-Forwarded-For` 仅从可信对端自右向左取值。 [验收记录](TECH_STACK.md#810-行内无障碍按钮与无头验收2026-12-07)
