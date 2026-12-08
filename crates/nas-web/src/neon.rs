@@ -405,13 +405,76 @@ pub(crate) fn capacity_bar(percent: f64, tone: Tone) -> Div {
 
 /// 按占用百分比选语义色。
 pub(crate) fn capacity_tone(percent: f64) -> Tone {
-    if percent >= 90.0 {
+    if percent <= 0.0 {
+        // 0% 用中性灰：青色在深色主题里表示「活跃/正常」，
+        // 用在 0% 上会误导用户以为有占用。
+        Tone::Muted
+    } else if percent >= 90.0 {
         Tone::Red
     } else if percent >= 70.0 {
         Tone::Amber
     } else {
         Tone::Cyan
     }
+}
+
+/// 空状态：图标 + 标题 + 说明 + 可选主按钮。
+///
+/// 空状态是必须交付的形态，不是「暂无数据」一句话。
+/// 说明要讲清「为什么为空」和「下一步做什么」。
+pub(crate) fn empty_state(
+    icon: gpui::AnyElement,
+    title: impl Into<String>,
+    hint: impl Into<String>,
+    action: Option<gpui::AnyElement>,
+) -> Div {
+    let p = theme::v3();
+    let mut panel = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap_3()
+        .py(px(48.))
+        .px(px(theme::V3_SPACE_6))
+        .rounded(px(theme::V3_RADIUS_XL))
+        .bg(rgb(p.surface))
+        .border_1()
+        .border_color(rgb(p.hair))
+        .child(
+            div()
+                .w(px(48.))
+                .h(px(48.))
+                .rounded(px(24.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(rgba(0x22d3ee14))
+                .child(icon),
+        )
+        .child(
+            div()
+                .text_size(px(theme::V3_FS_17))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(p.t1))
+                .child(title.into()),
+        )
+        .child(
+            div()
+                .max_w(px(420.))
+                .text_size(px(theme::V3_FS_13))
+                .text_color(rgb(p.t2))
+                .child(hint.into()),
+        );
+    if let Some(action) = action {
+        panel = panel.child(action);
+    }
+    panel
+}
+
+/// 表格行悬停底色：白色 4%（深色下 sunken 太暗，看不出悬停）。
+pub(crate) fn row_hover_bg() -> gpui::Rgba {
+    rgba(0xffffff0a)
 }
 
 /// 侧栏底部的轻量工具项：无边框、小字号、悬停才浮现底色。

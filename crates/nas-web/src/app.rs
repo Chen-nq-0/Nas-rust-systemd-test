@@ -3801,6 +3801,32 @@ impl Render for Prototype {
                 .child(icons::nav_icon(Icon::Storage, theme::v3().t2, 0.78))
                 .into_any_element(),
             ),
+            Route::Shares => Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        row_button(
+                            "shares-reload".to_owned(),
+                            "刷新".to_owned(),
+                            RowActionKind::SharesReload,
+                        )
+                        .child(icons::nav_icon(
+                            Icon::Shares,
+                            theme::v3().t2,
+                            0.78,
+                        )),
+                    )
+                    .when(self.is_admin(), |row| {
+                        row.child(primary_button(
+                            "shares-create-ask".to_owned(),
+                            "新建共享".to_owned(),
+                            RowActionKind::SharesAskCreate,
+                        ))
+                    })
+                    .into_any_element(),
+            ),
             _ => None,
         };
         shell::layout(
@@ -6134,35 +6160,42 @@ impl Prototype {
                 .collect(),
         );
 
-        let samba = match &self.samba_status {
-            Some(status) if status.installed => {
-                format!("Samba：{} / {}", status.active_state, status.sub_state)
-            }
-            Some(_) => "Samba 未安装：共享配置会保存，但不会生效。".to_owned(),
-            None => "尚未读取 Samba 状态。".to_owned(),
-        };
-
         let mut share_rows = div().w_full().flex().flex_col().gap_2();
         if self.shares.is_empty() && !self.shares_loading {
-            share_rows = share_rows.child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(shell::muted()))
-                    .child("暂无共享配置。"),
-            );
+            // 空状态：图标 + 标题 + 说明 + 主按钮（不是「暂无数据」一句话）。
+            let action = admin.then(|| {
+                primary_button(
+                    "shares-create-ask".to_owned(),
+                    "新建共享".to_owned(),
+                    RowActionKind::SharesAskCreate,
+                )
+                .into_any_element()
+            });
+            share_rows = share_rows.child(neon::empty_state(
+                icons::nav_icon(Icon::Shares, theme::v3().accent, 1.4).into_any_element(),
+                "还没有共享目录",
+                "共享会把 NAS 上的一个目录通过 SMB 暴露给局域网。创建一个共享并指定访问组后，Windows / macOS 即可在「网络」中看到它。",
+                action,
+            ));
         }
         for (index, share) in self.shares.iter().enumerate() {
+            let p = theme::v3();
             let mut row = div()
                 .w_full()
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .gap_2()
-                .p(px(16.))
+                .gap_3()
+                .p(px(theme::V3_SPACE_4))
                 .border_1()
-                .border_color(rgb(shell::border()))
-                .rounded(px(12.))
-                .bg(rgb(shell::panel()))
+                .border_color(rgb(p.hair))
+                .rounded(px(theme::V3_RADIUS_LG))
+                .bg(rgb(p.surface))
+                // 悬停底色：白色 4%（sunken 在深色下太暗，看不出悬停）。
+                .hover(|mut style| {
+                    style.background = Some(neon::row_hover_bg().into());
+                    style
+                })
                 .child(
                     div()
                         .min_w(px(180.))
@@ -6596,23 +6629,40 @@ impl Prototype {
             );
         }
 
+        let p = theme::v3();
         div()
             .w_full()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap(px(20.))
             .child(
                 div()
-                    .text_sm()
-                    .text_color(rgb(shell::muted()))
+                    .text_size(px(theme::V3_FS_13))
+                    .text_color(rgb(p.t2))
                     .child(SHARES_DESCRIPTION),
             )
-            .child(div().text_sm().child(samba))
-            .child(div().flex().flex_wrap().gap_2().child(row_button(
-                "shares-reload".to_owned(),
-                "刷新".to_owned(),
-                RowActionKind::SharesReload,
-            )))
+            // Samba 状态用胶囊表达，与其它页状态一致。
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(neon::status_pill(
+                        match &self.samba_status {
+                            Some(status) if status.installed => {
+                                format!("Samba {}", status.active_state)
+                            }
+                            Some(_) => "Samba 未安装".to_owned(),
+                            None => "Samba 状态未知".to_owned(),
+                        },
+                        match &self.samba_status {
+                            Some(status) if status.installed => neon::Tone::Green,
+                            Some(_) => neon::Tone::Amber,
+                            None => neon::Tone::Muted,
+                        },
+                    )),
+            )
             .children(
                 self.shares_note
                     .iter()
