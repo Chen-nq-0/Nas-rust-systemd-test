@@ -245,7 +245,7 @@
 | 三色线性渐变（青→蓝→紫） | **两色封顶**。`Background.colors` 是 `[LinearColorStop; 2]`，`linear_gradient(angle, from, to)` 只接两个色标；`LinearColorStop` 无 `From` 实现，须用 `linear_color_stop(color, pct)` | 按钮/Logo 用**两色**（青→蓝）；仅 1px 装饰线用 `paint_quad` **分段绘制三色** |
 | `transparent → highlight → transparent` 单条三段高光线 | 两色封顶 | 拆成**两段** flex：左半 `transparent→highlight`，右半 `highlight→transparent` |
 | 渐变文字 `background-clip: text` | **做不到**。`TextRun.color` 是单色 `Hsla`，无 text-clip | 标题纯色 `#E8EDF5` |
-| 标题 `drop-shadow` 发光 | **做不到**。全树无 `text_shadow`；`TextStyle` 无 shadow 字段；`box_shadow` 只按元素矩形轮廓模糊，不跟随字形 | 标题**不加发光**，靠字号与字重建立层级 |
+| 标题 `drop-shadow` 发光 | **做不到逐字发光**。全树无 `text_shadow`；`TextStyle` 无 shadow 字段；`box_shadow` 只按元素矩形轮廓模糊，不跟随字形 | 方案 B：标题纯色 + **8px 圆角矩形**青色 `box-shadow`（alpha 0.18 / blur 20px / spread -2px），做「标题区域泛青光」的氛围 |
 | 元素 `transform`（悬停位移/按下缩放） | 该 revision 无元素 transform | 用阴影增强 + 外发光表达悬停；按下用 `opacity` |
 
 ## A.3 已实现的绘制基元（`neon.rs`）
@@ -263,6 +263,6 @@
 - [ ] 面板顶部有 1px 渐变高光线（中间亮两端淡）。
 - [ ] 登录卡顶部有三色装饰线，颜色过渡连续无接缝。
 - [ ] 按钮为青→蓝两色渐变 + 青色外发光，文字用深色 `#05121A` 保证对比度。
-- [ ] 标题为纯色，**没有**发光（平台限制，不要试图加）。
+- [ ] 标题为纯色 + 圆角矩形光晕（方案 B）；光晕要够淡，不能出现「发光方框」的硬边。
 - [ ] 无任何 `backdrop-filter` / `radial-gradient` / 渐变文字残留。
 - [ ] 深色主题下无 `#3A3A3C`、`#2C2C2E` 等旧 macOS 调色板残留。
