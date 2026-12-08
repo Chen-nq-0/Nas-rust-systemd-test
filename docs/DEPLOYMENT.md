@@ -1,6 +1,6 @@
-# M4/M5/M6 部署与回滚清单（待授权执行）
+# M4–M8 部署与回滚清单（待授权执行）
 
-范围：把正式服务从 M3（`a0573b4`）升级到包含 M4 文件中心、M5 存储中心与 M6 用户/共享的版本。
+范围：把正式服务从 M3（`a0573b4`）升级到包含 M4 文件中心、M5 存储中心、M6 用户/共享与 M8 网络中心的版本（M7 已取消）。
 本清单只描述步骤，**未执行**；所有 root 操作需要用户明确授权。
 
 ## 1. 前置检查
@@ -12,7 +12,7 @@
 - [ ] 重新构建并记录摘要（不要在部署时使用来历不明的二进制）：
       `mise run check && mise run release`，保存 `sha256sum target/release/nasd target/release/nas-privd`
       与 `crates/nas-web/dist` 的 wasm 文件名。
-- [ ] 确认 migrations 为 `0001`–`0006`；M6 新增 `shares` 表。
+- [ ] 确认 migrations 为 `0001`–`0006`；M4/M5/M8 未新增 migration，M6 新增 `shares` 表。
 - [ ] 确认 `/data` 剩余空间足够存放备份（二进制约 13 MB、前端约 17 MB、数据库按实际大小）。
 - [ ] 确认 `/data/files` 不存在或为空（首次部署会创建，属主 `nasd:nasd`，权限 `0750`）。
 - [ ] 确认 `/data/mnt` 不存在（首次部署会创建，权限 `0755`）。
@@ -50,8 +50,11 @@ sudo deploy/install.sh
 若存在 samba，则校验 `smb.conf` 含受控 include，缺失时按模板创建（不覆盖已有配置）；
 最后执行 `systemd-analyze verify` 与 `daemon-reload`，**不启动服务**。
 
-- [ ] 核对 `systemctl cat nas-privd` 含 `CapabilityBoundingSet=CAP_CHOWN CAP_SYS_ADMIN CAP_SYS_RAWIO`、
-      `PrivateDevices=no`、`ReadWritePaths=/data/mnt`。
+- [ ] 核对 `systemctl cat nas-privd` 含
+      `CapabilityBoundingSet=CAP_CHOWN CAP_SYS_ADMIN CAP_SYS_RAWIO CAP_DAC_OVERRIDE CAP_FOWNER CAP_NET_ADMIN`、
+      `RestrictAddressFamilies=AF_UNIX AF_NETLINK`、`PrivateDevices=no`、
+      `ReadWritePaths` 含 `/data/mnt /etc/systemd/network` 与 `-/var/lib/rust-nas/network-backup`
+      `-/var/lib/rust-nas/network-transactions`。
 - [ ] 核对 `/etc/rust-nas/nasd.env` 的 `NASD_LISTEN`、`NASD_DB_PATH`、`NASD_WEB_DIST`、
       `NASD_PRIVD_SOCKET`、`NASD_FILES_ROOT=/data/files`；该文件为 `0640 root:nasd`，需 root 查看。
 - [ ] 核对 `/etc/rust-nas/privd.env` 的 `NAS_PRIVD_ALLOWED_UID` 等于 `id -u nasd`。
@@ -75,6 +78,11 @@ journalctl -u nas-privd -u nasd -n 50 --no-pager
 - [ ] `GET /api/v1/files?path=` 返回共享根目录内容；管理员可创建并删除一个测试目录。
 - [ ] `GET /api/v1/shares` 返回 `samba.installed=true`；创建测试共享后 `testparm` 通过、`smbclient` 授权读写成功。
 - [ ] 局域网浏览器：登录、存储页渲染、SMART 查询、文件页浏览与上传/下载各一次。
+- [ ] 网络页：网卡/地址/路由/DNS/连接计数、networkd 列表、防火墙摘要、三个网络服务状态渲染正常。
+- [ ] 网络候选预览：对 `enp1s0` 或 `lo` 生成候选，必须被“承载管理会话/默认路由/loopback”拒绝；
+      确认没有写入 `/etc/systemd/network`。
+- [ ] 审计页“运行日志”能读取 `nasd.service` 与 `nas-privd.service` 的最近 200 行。
+- [ ] 主题切换（跟随系统/浅色/深色）与通知中心可用；刷新后主题偏好保留。
 - [ ] 审计页能看到本次部署后的登录与文件操作记录。
 - [ ] 记录部署时间、提交、两个二进制与 wasm 的 sha256。
 
@@ -118,7 +126,62 @@ sudo systemctl start nas-privd nasd
 - M4 工具栏按钮（新建目录/重命名/上传/删除）与 M5 挂载二次确认在自动化中存在点击缺口，
   部署后需人工各点一次并记录结果。
 
-## 8. 部署后记录
+## 8. 网络变更演练（M8 部署后必做，需维护窗口）
+
+M8 的候选应用只在 `ip netns` 中验收过，正式 networkd 上尚未演练。部署后按下述顺序做一次低风险验证：
+
+1. 保持 SSH 会话与浏览器两个入口；记录 `ip -j address show`、`ip -j route show default` 与
+   `/etc/systemd/network` 当前内容。
+2. 确认目标接口**不是** `enp1s0`、不是默认路由接口、不是 `lo`。本机目前只有 `enp1s0` 与 `lo`，
+   两者都被硬保护，因此没有可安全演练的接口。若确有第二块网卡或测试用 dummy/网桥，再继续；
+   否则跳过实际应用，只验证预览拒绝路径。
+3. 有第二块网卡时：生成候选 → 预览确认无 `blocked_reason` → 应用 → 在 120 秒内确认；
+   超时场景必须留下“已自动回滚”的审计记录。失败时立即通过 SSH 恢复备份目录中的旧文件并
+   `networkctl reload && networkctl reconfigure <接口>`。
+4. 禁止在正式机上测试防火墙写操作（未实现）；nftables 只读。
+
+## 9. 升级（已有安装）
+
+- [ ] 按 §2 备份二进制、unit、配置、数据库与前端。
+- [ ] `git -C /home/Agonie/rust-nas fetch && git checkout <批准提交>`，重新 `mise run check && mise run release`。
+- [ ] 停止服务：`sudo systemctl stop nasd nas-privd`。
+- [ ] 运行 `sudo deploy/install.sh`（不覆盖 `/etc/rust-nas/*.env`，安装新 unit 与前端）。
+- [ ] 启动并执行 §4 验证；数据库 migration 只前进不后退。
+- [ ] 失败时按 §5 回滚二进制与前端；数据库默认保留（旧版会忽略新表）。
+
+## 10. 卸载
+
+仅在用户明确要求时执行；卸载不会删除用户数据。
+
+```bash
+sudo systemctl disable --now nasd nas-privd
+sudo systemctl daemon-reload
+sudo rm -f /etc/systemd/system/nasd.service /etc/systemd/system/nas-privd.service
+sudo rm -rf /usr/lib/rust-nas /usr/share/rust-nas
+# 配置与状态默认保留，确认不再需要后再手动删除：
+# /etc/rust-nas /var/lib/rust-nas /var/backups/rust-nas
+# /data/files /data/mnt /data/shares 属于用户数据，禁止自动删除
+```
+
+- [ ] 卸载前备份数据库与审计；记录卸载原因。
+- [ ] 保留 `/data/files`、`/data/mnt`、`/data/shares` 与 Samba 配置，除非用户明确要求清理。
+- [ ] 若创建过网络事务，检查 `/var/lib/rust-nas/network-transactions` 中没有 `pending` 事务，
+      有则先确认或回滚，再停止服务。
+
+## 11. 常见故障恢复
+
+- **nasd 启动失败**：`journalctl -u nasd -n 100`；确认 `NASD_DB_PATH` 可写、migration 未失败、前端目录含 `index.html`。
+  数据库损坏时先停服务，用最近备份恢复；不要在生产库上运行 `sqlite3 .recover` 之外的重建操作。
+- **nas-privd 未就绪**：`systemctl status nas-privd`；确认 `/run/rust-nas` 权限与 `NAS_PRIVD_ALLOWED_UID`。
+  特权助手不可用时只影响 SMART/挂载/共享/网络/日志读取，不影响登录与只读概览。
+- **网络事务卡在 pending**：查看 `/var/lib/rust-nas/network-transactions/*.json`；管理员在页面点“立即回滚”，
+  或等待 120 秒自动回滚。若定时器未运行，手动执行
+  `sudo /usr/lib/rust-nas/nas-privd net-rollback <事务ID>`，再核对接口地址。
+- **管理页面白屏**：先看浏览器控制台与 `nasd` 静态资源日志；回滚前端目录到备份版本即可，数据库不需要回滚。
+- **磁盘写满**：审计与任务表可能增长；确认 `/var/lib/rust-nas` 与日志占用，按保留策略清理审计，不要删除用户数据。
+- **登录被限速**：等待限速窗口结束或从可信网络登录；不要通过重启服务绕过限速。
+
+## 12. 部署后记录
 
 - [ ] 在 `/home/Agonie/acceptance/` 新增本次部署记录：时间、提交、备份路径、二进制与 wasm 摘要、
       验证结果、回滚状态。

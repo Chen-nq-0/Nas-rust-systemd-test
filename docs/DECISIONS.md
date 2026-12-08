@@ -254,6 +254,47 @@ Rust NAS
 - 原始 `AGENTS.md` 中第二阶段「容器应用中心」与 M7 的描述由本决策取代；该规范文件本身未改动，
   如需要请用户确认后同步。
 
+## D023：M8 网络配置事务与自动回滚
+
+**决定：** networkd 变更采用受限、可回滚的事务，不提供任意文件写入或任意命令。
+
+- 只允许 `.network` 文件，名称匹配 `^[0-9]{2}-[a-z0-9-]+\.network$`；拒绝符号链接、目录与超过 32 KiB 的内容。
+- 备份写到独立目录 `/var/lib/rust-nas/network-backup/<事务 ID>/`（0600），事务状态写到
+  `/var/lib/rust-nas/network-transactions/<事务 ID>.json`（0600，目录 0700）；正式配置目录只做原子替换，不收紧其权限
+  （否则以 `systemd-network` 身份读取配置的 networkd 会失去访问权限）。
+- 应用顺序固定为：备份 → 同目录临时文件 + fsync + rename → `networkctl reload` → 对目标接口
+  `networkctl reconfigure` → 10 秒内核对内核地址。验收中发现 `reload` 本身不会重建已有接口，只有 `reconfigure`
+  才会应用新地址；回滚路径同样必须 `reload + reconfigure`，否则旧配置不会生效。
+- 自动回滚使用独立于 `nasd` 的 systemd 短生命周期单元：`systemd-run --on-active=120s --unit=nas-netrollback-<事务 ID>`
+  执行 `nas-privd net-rollback <事务 ID>`。确认时先写确认标记再停止定时器；即使停止失败，单元也会复核标记后无操作。
+- 硬保护：loopback、默认路由接口、`ip route get <管理会话 IP>` 解析到的接口一律拒绝；无法解析管理会话路由时
+  失败关闭（拒绝变更），不猜测。候选必须匹配至少一个现有接口。
+- 候选检查与提交都由 `nas-privd` 重新执行，`nasd` 侧的预览不能替代特权侧校验；HTTP 应用还要求
+  `x-nas-confirm` 与文件名完全一致，并写审计。
+- 测试模式只由 `NAS_NETWORK_TEST_ROOT`、`NAS_NETWORK_TEST_RELOAD`、`NAS_NETWORK_TEST_ROLLBACK_SECS` 等
+  环境变量启用，把配置/备份/状态指向沙箱并替换 reload 命令；生产 systemd 单元不设置这些变量。
+  验收在 `ip netns` + 独立 `systemd-networkd` + 真实 systemd 定时器中进行，未触碰正式 networkd 与防火墙。
+- `nas-privd` 因此增加 `CAP_NET_ADMIN`、`AF_NETLINK` 与 networkd 目录的写权限；nftables 仍只读，
+  防火墙写操作在另行设计回滚前不提供。
+- 已知限制：正式 networkd 上的应用尚未演练（M4–M8 均未部署）。部署时必须按运维文档在可回滚窗口内验证一次
+  低风险变更，并保持 SSH 备用入口。
+
+## D024：M9 设计系统、主题、通知与运行日志
+
+**决定：** 产品化层采用统一令牌与会话内通知，不引入新的前端框架或持久化告警系统。
+
+- 颜色、间距、圆角与动效时长集中到 `nas-web/src/theme.rs`；页面只通过调色板函数取色，新增颜色必须先进入
+  调色板。浅色/深色/跟随系统三态，动效跟随系统/减少/允许三态，保存在浏览器 localStorage，不写入 NAS 配置库。
+- 系统偏好只在启动时读取一次；运行中改变系统主题不会自动切换，刷新后生效。这是当前单线程 WASM 的明确限制。
+- 动效只用于通知面板的短暂进入（≤180ms），减少动效时直接落终态；不使用持续装饰动画。
+- 通知中心是**会话内**通知：最多 50 条，刷新页面后清空，不冒充持久告警。任务失败、登录、共享、存储、
+  网络、日志读取等关键结果会写入通知并同步到无障碍状态区；未读计数显示在导航。
+- 运行日志只读：管理员可读取 `nasd.service` 与 `nas-privd.service` 最近 200 行（每行截断 400 字符），
+  经 `nas-privd` 执行固定参数 `journalctl`；不提供任意 unit、任意时间范围或 shell。
+- 浏览器兼容矩阵与已知限制记录在 `docs/BROWSER.md`：hash 路由、滚动后 Canvas 合成输入限制、
+  行内按钮原生覆盖层不完整等均如实记录，不作为“已完成”隐藏。
+- 深色主题不改变危险操作语义；危险色、成功色与警告色在深浅主题中都必须保持可辨。
+
 ## 修改决策的流程
 
 如果确实需要修改上述决定：

@@ -65,21 +65,46 @@ M8 按「先只读、再候选配置、最后受控变更」推进；任何网�
 ## 6. 验收标准
 
 1. 只读字段与 `ip -j`、`networkctl`、`resolvectl`、`nft -j` 逐项一致。
+   **已验证**：API 验收与 sysfs、`ip -j`、`/proc/net`、`nft -j` 摘要一致。
 2. 只读接口不产生任何系统写操作；命令失败返回明确错误。
+   **已验证**：代码路径只调用只读命令；错误映射为 503/422。
 3. 候选配置校验失败时旧配置完全不变；应用失败自动恢复。
+   **已验证**：netns 中对非法文件名、受保护接口、错误内容均拒绝；应用失败分支恢复旧文件。
 4. 未确认变更在超时后自动回滚，审计可追踪。
+   **已验证**：8 秒沙箱定时器超时后恢复旧地址；确认后不再回滚；API 审计记录 `network.apply/confirm/rollback`。
 5. 默认不开放公网端口，不修改防火墙默认策略。
+   **保持不变**：nftables 只读；候选事务只允许 networkd `.network` 文件。
 6. 界面在桌面与窄屏可用，危险操作二次确认。
+   **已实现**：网络页包含只读区块与候选表单；应用需要 `x-nas-confirm` 等于文件名，并在页面显示倒计时与确认/回滚。
+   已知限制：无头 Chrome 中滚动后的 Canvas 文本输入无法用合成鼠标事件聚焦，候选表单交互通过 API 验收；
+   真实浏览器的键盘/IME 输入在 M0 已验证，M9 会补原生输入层与兼容矩阵。
 
 ## 7. 实施分步
 
-**进度（2026-12-08）：** 第 1、2 步已完成——`nas-network` 只读模型、`GET /api/v1/network/overview`、
-网络页（网卡/地址/路由/DNS）；与 sysfs、`ip -j`、resolv.conf 逐项核对通过。其余步骤待继续。
+**进度（2026-12-08）：全部完成。** 只读模型与页面、networkd 列表、nftables 只读 RPC、网络服务白名单、
+连接计数、候选事务与自动回滚均已实现；候选应用只在 `ip netns` 中验收，正式 networkd 与防火墙未被修改。
+
+实现补充：
+
+- 连接计数来自 `/proc/net/tcp{,6,udp,udp6}`，只统计状态，不读取进程与连接内容。
+- networkd 列表不跟随符号链接，内容预览最多 4 KiB，附 sha256 与段落名；`applyable` 标记文件名是否符合受控规则。
+- nftables 只读经 `nas-privd` 执行固定参数 `/usr/bin/nft -j list ruleset`，512 KiB 输出上限，表/链数量有展示上限。
+- 网络事务 RPC：`NetworkConfigCheck/Apply/Confirm/Rollback/Status`；事务 ID 为 16 位小写十六进制，
+  状态文件与备份位于 `/var/lib/rust-nas/network-transactions`、`/var/lib/rust-nas/network-backup`。
+- 应用流程：校验 → 拒绝符号链接 → 备份旧文件与 sha256 → 同目录临时文件原子替换 → `networkctl reload`
+  → 对每个目标接口 `networkctl reconfigure` → 10 秒内核对内核地址 → 启动 `systemd-run --on-active=120s`
+  的独立回滚单元。确认时写确认标记并停止定时器；超时单元恢复旧文件、重新加载并核对。
+- 硬保护：loopback、默认路由接口、`ip route get <管理会话 IP>` 命中的接口一律拒绝；候选必须匹配至少
+  一个现有接口，且第一阶段只允许 `.network` 文件。
+- 测试模式仅由 `NAS_NETWORK_TEST_ROOT` 等环境变量启用（把配置/备份/状态指向沙箱、替换 reload 命令），
+  生产 systemd 单元不设置这些变量。
 
 
-1. `nas-network` 只读模型与 `ip -j` 适配 + 单测；API `GET /network/overview`。
-2. 网络页只读界面（网卡/地址/路由/DNS）。
-3. networkd 配置读取与候选预览（不落盘）。
-4. nftables 只读 RPC 与页面区块。
-5. 受控应用 + 独立回滚定时器（netns 验收）。
-6. 网络服务状态与日志入口。
+分步状态：
+
+1. [x] `nas-network` 只读模型与 `ip -j` 适配 + 单测；API `GET /network/overview`。
+2. [x] 网络页只读界面（网卡/地址/路由/DNS、连接计数）。
+3. [x] networkd 配置读取与候选预览（服务端渲染，不落盘）。
+4. [x] nftables 只读 RPC 与页面区块。
+5. [x] 受控应用 + 独立回滚定时器（netns 验收）。
+6. [x] 网络服务状态与页面区块。
