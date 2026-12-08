@@ -778,7 +778,8 @@ impl Render for TextField {
             .line_height(px(20.))
             .text_color(rgb(crate::shell::text()))
             .focus(|mut style| {
-                // 聚焦：2px 系统蓝描边 + 浅蓝外发光，底色转白。
+                // 聚焦：2px 系统蓝描边 + 浅蓝外发光，底色保持浅灰填充不变，
+                // 避免用户名框与密码框在聚焦后出现两种底色。
                 let width = Some(gpui::AbsoluteLength::Pixels(px(2.)));
                 style.border_widths = gpui::EdgesRefinement {
                     top: width,
@@ -787,7 +788,7 @@ impl Render for TextField {
                     left: width,
                 };
                 style.border_color = Some(rgb(crate::shell::accent()).into());
-                style.background = Some(rgb(crate::shell::panel()).into());
+                style.background = Some(rgb(crate::shell::field()).into());
                 style.box_shadow = Some(vec![
                     gpui::BoxShadow::new(px(0.), px(0.), gpui::hsla(0.61, 1.0, 0.5, 0.32))
                         .blur_radius(px(8.)),
