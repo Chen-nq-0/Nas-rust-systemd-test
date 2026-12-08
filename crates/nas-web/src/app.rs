@@ -6172,7 +6172,7 @@ impl Prototype {
                 .into_any_element()
             });
             share_rows = share_rows.child(neon::empty_state(
-                icons::nav_icon(Icon::Shares, theme::v3().accent, 1.4).into_any_element(),
+                icons::nav_icon(Icon::Shares, theme::v3().t3, 1.4).into_any_element(),
                 "还没有共享目录",
                 "共享会把 NAS 上的一个目录通过 SMB 暴露给局域网。创建一个共享并指定访问组后，Windows / macOS 即可在「网络」中看到它。",
                 action,
@@ -6359,30 +6359,7 @@ impl Prototype {
                     )),
             );
         }
-        if let Some(name) = &self.pending_share_delete {
-            share_form = share_form.child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_sm()
-                            .child(format!("确认删除共享 {name}？目录内容不会被删除。")),
-                    )
-                    .child(danger_button(
-                        "shares-delete-confirm".to_owned(),
-                        "确认删除共享".to_owned(),
-                        RowActionKind::SharesConfirmDelete,
-                    ))
-                    .child(row_button(
-                        "shares-delete-cancel".to_owned(),
-                        "取消".to_owned(),
-                        RowActionKind::SharesCancelDelete,
-                    )),
-            );
-        }
+        // 删除确认改为居中弹窗（见 render_shares_delete_dialog），此处不再渲染行内确认。
 
         let mut share_admin = div().w_full().flex().flex_col().gap_2();
         if self.shares_pending {
@@ -6663,6 +6640,25 @@ impl Prototype {
                         },
                     )),
             )
+            // Samba 未运行时的警告条：共享配置存在但客户端无法访问。
+            .when(
+                self.samba_status
+                    .as_ref()
+                    .is_some_and(|s| !s.installed || s.active_state != "active"),
+                |page| {
+                    page.child(neon::warning_bar(
+                        "Samba 服务未运行，共享无法访问。",
+                        Some(
+                            row_button(
+                                "shares-reload".to_owned(),
+                                "重新检查".to_owned(),
+                                RowActionKind::SharesReload,
+                            )
+                            .into_any_element(),
+                        ),
+                    ))
+                },
+            )
             .children(
                 self.shares_note
                     .iter()
@@ -6692,6 +6688,55 @@ impl Prototype {
             .child(shell::section_title("Linux 用户与 SMB 密码"))
             .child(user_rows)
             .child(user_form)
+            // 删除共享的二次确认弹窗（危险操作，居中 scrim + 面板）。
+            .children(
+                self.pending_share_delete
+                    .as_ref()
+                    .map(|name| self.render_shares_delete_dialog(name)),
+            )
+    }
+
+    /// 删除共享的二次确认弹窗：说明后果 + 取消 / 删除（danger 红）。
+    fn render_shares_delete_dialog(&self, name: &str) -> gpui::AnyElement {
+        let p = theme::v3();
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .text_size(px(theme::V3_FS_17))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.t1))
+                    .child(format!("删除共享 {name}？")),
+            )
+            .child(
+                div()
+                    .text_size(px(theme::V3_FS_13))
+                    .text_color(rgb(p.t2))
+                    .child(
+                        "共享配置会被移除，但该共享目录及其中的文件会保留。此操作会写入审计日志。"
+                            .to_owned(),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_end()
+                    .gap_2()
+                    .child(row_button(
+                        "shares-delete-cancel".to_owned(),
+                        "取消".to_owned(),
+                        RowActionKind::SharesCancelDelete,
+                    ))
+                    .child(danger_button(
+                        "shares-delete-confirm".to_owned(),
+                        "删除共享".to_owned(),
+                        RowActionKind::SharesConfirmDelete,
+                    )),
+            );
+        neon::dialog_scrim("shares-delete", 440., body)
     }
 
     fn refresh_network(&mut self, cx: &mut Context<Self>) {

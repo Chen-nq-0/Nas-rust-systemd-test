@@ -472,6 +472,88 @@ pub(crate) fn empty_state(
     panel
 }
 
+/// 警告条：琥珀语义色，用于「服务未运行」这类需要行动提示的场景。
+///
+/// 左图标 + 文案 + 可选操作按钮。整条用低透明度琥珀底 + 同色边框，
+/// 与面板明显区分（色差 ≥ 15）。
+pub(crate) fn warning_bar(message: impl Into<String>, action: Option<gpui::AnyElement>) -> Div {
+    let amber = theme::NEON_AMBER;
+    let mut bar = div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_3()
+        .px(px(theme::V3_SPACE_4))
+        .py(px(theme::V3_SPACE_3))
+        .rounded(px(theme::V3_RADIUS_LG))
+        // 琥珀 10% 底 + 35% 边框，在 #0F121B 面板上清晰可辨。
+        .bg(rgba(0xfbbf241a))
+        .border_1()
+        .border_color(rgba(amber).opacity(0.35))
+        .child(
+            div()
+                .flex_none()
+                .w(px(16.))
+                .h(px(16.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(theme::V3_FS_12))
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(amber))
+                .child("!"),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(200.))
+                .text_size(px(theme::V3_FS_13))
+                .text_color(rgb(amber))
+                .child(message.into()),
+        );
+    if let Some(action) = action {
+        bar = bar.child(action);
+    }
+    bar
+}
+
+/// 居中弹窗：scrim 遮罩 + 面板。
+///
+/// 用于危险操作二次确认。遮罩用纯半透明黑（GPUI 无 backdrop-filter），
+/// 面板用实色 + 强阴影，与背景明确分层。
+pub(crate) fn dialog_scrim(id: &'static str, width: f32, panel: Div) -> gpui::AnyElement {
+    let p = theme::v3();
+    let body = div()
+        .w(px(width))
+        .max_w(gpui::relative(0.92))
+        .flex()
+        .flex_col()
+        .gap_3()
+        .p(px(theme::V3_SPACE_6))
+        .rounded(px(theme::V3_RADIUS_XL))
+        .border_1()
+        .border_color(rgb(p.hair_2))
+        .bg(rgb(p.surface_2))
+        .shadow(vec![
+            BoxShadow::new(px(0.), px(24.), gpui::hsla(0., 0., 0., 0.85)).blur_radius(px(80.)),
+        ])
+        .child(panel);
+    let modal = crate::motion::modal_in(format!("{id}-modal"), width, body);
+    let scrim = crate::motion::scrim_in(
+        format!("{id}-scrim"),
+        div()
+            .absolute()
+            .inset_0()
+            .bg(rgba(p.scrim))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(modal),
+    );
+    div().absolute().inset_0().child(scrim).into_any_element()
+}
+
 /// 表格行悬停底色：白色 4%（深色下 sunken 太暗，看不出悬停）。
 pub(crate) fn row_hover_bg() -> gpui::Rgba {
     rgba(0xffffff0a)
