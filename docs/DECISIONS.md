@@ -302,11 +302,12 @@ Rust NAS
 - 数据库迁移由 sqlx `migrate!` 管理，只认 `_sqlx_migrations` 表；本项目**不写 `PRAGMA user_version`**，
   该值长期为 0，不能作为迁移版本依据。所有文档、验收与部署记录统一写
   「`_sqlx_migrations` 记录数 + 目标表是否存在」（例如 6 条、含 `0006_shares`、`shares` 表存在）。
-- 正式环境网络写路径永久只读：`networkd/preview|apply|confirm|rollback` 不得在正式服务暴露；
-  候选应用、回滚与确认只在 `ip netns` + 独立 networkd 中验收。
-- 构建若包含网络写路径，release 必须默认关闭（`NASD_NETWORK_WRITE=0`），部署后以
-  `POST /api/v1/network/networkd/apply` 返回 404 作为验收项；需要临时演练时必须显式设
-  `NASD_NETWORK_WRITE=1` 并限定在维护窗口/隔离环境。
+- 正式环境**保留**网络写入口但不删除，且必须满足：管理员 + `x-nas-confirm` 二次确认 + 审计 +
+  硬保护（`loopback`、默认路由接口、管理会话接口）。生产机只有 `enp1s0` 与 `lo`，二者均被保护，
+  因此生产上 apply 实际没有可用目标，**任何写入演练只能在 `ip netns` + 独立 networkd 中进行**；
+  文档与验收不得暗示线上可以改网络。
+- 构建若包含网络写路径，release 必须默认关闭（`NASD_NETWORK_WRITE` 未设置时写路由返回 404），
+  部署验收必须复核 404；需要临时演练时必须显式设 `NASD_NETWORK_WRITE=1` 并限定在维护窗口/隔离环境。
 - 部署记录必须以**实测**二进制 sha256、wasm 文件名、OpenAPI 路由与 `_sqlx_migrations` 为准；
   口头版本、计划版本或旧记录与实测不一致时，先报告差异，不得按旧记录覆盖文档或回退生产。
 
