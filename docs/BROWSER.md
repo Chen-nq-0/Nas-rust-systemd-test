@@ -29,6 +29,19 @@
 - 直接访问 `/network`（不带 `#`）会返回 404：静态服务没有 SPA fallback。部署文档与导航均使用 hash URL；
   若需要无 hash 深链接，应先设计服务端 fallback 与安全影响。
 
+## 3.1 移动端（2026-12-08 修复）
+
+- 复现：Chrome CDP 移动模拟 Pixel 7 / Android 13，412×915，DPR 2.625，真实 Android UA。
+- 根因候选：WASM 18,327,267 字节且静态服务未压缩（无 `Content-Encoding`），移动网络/解码耗时可能很长；
+  index 只有「正在初始化」占位，没有能力预检和启动超时，失败时永远停在占位。
+- 修复：nasd 静态资源启用 gzip/br（WASM 传输 18.3 MB → 7.85 MB gzip / 7.45 MB br）；index 增加
+  WebAssembly/WebGL2 能力预检与 25 秒启动超时，提示可执行建议；支持 `window.__nasBootTimeoutMs`
+  仅供自动化测试缩短超时。
+- 验证：412×915 进入登录页（WASM 678 ms 传输）；320×640 `scrollWidth-innerWidth=0`；
+  触摸点击用户名后焦点为 `nas-ime` textarea；禁用 WebGL 时显示「当前浏览器不支持 WebGL2/WebGL…」；
+  拦截 WASM + 3 秒超时显示「加载超时…」。截图见 `acceptance/m9-20261208/mobile-*.png`。
+- 说明：headless 模拟的 `pointer: coarse` 与真实手机可能不同；真机软键盘需部署后人工复验。
+
 ## 4. 已知限制
 
 1. **滚动后的 Canvas 文本输入与合成事件**：无头 Chrome 通过 CDP 在滚动后的 Canvas 文本字段上派发合成鼠标
