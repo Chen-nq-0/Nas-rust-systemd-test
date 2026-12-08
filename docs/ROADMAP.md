@@ -147,7 +147,7 @@ Arch Linux x86_64 NAS 已使用项目配置验收 Rust 和 Cargo 1.100.0、rustf
 -   [x] 挂载状态和受控挂载管理。挂载固定到 `/data/mnt/<名称>`，文件系统白名单、空目录校验、`nosuid,nodev`、失败回滚与挂载表核对；卸载不做惰性卸载。
 -   [x] 高风险磁盘操作的交互和安全方案设计。分区/格式化只写设计，不提供入口。 [设计](STORAGE.md)
 
-2026-12-08 完成 M5 服务端与界面验收：API 与 `lsblk`/udev/`df`/`smartctl` 的 33 个字段一致，挂载参数校验、失败路径、RBAC 与审计通过；无头 Chrome 验证存储页渲染与 SMART 查询。真实挂载成功路径与 SMART 真实健康值需要以 root 部署后在正式服务核对。正式部署待授权。 [验收](../acceptance/m5-storage-20261208/ACCEPTANCE.md) [技术说明](STORAGE.md)
+2026-12-08 完成 M5 服务端与界面验收：API 与 `lsblk`/udev/`df`/`smartctl` 的 33 个字段一致，挂载参数校验、失败路径、RBAC 与审计通过；无头 Chrome 验证存储页渲染与 SMART 查询。真实挂载成功路径与 SMART 真实健康值需要以 root 部署后在正式服务核对。正式部署待授权。 [验收](../acceptance/m5-storage-20261208/ACCEPTANCE.md) [技术说明](STORAGE.md) [部署与回滚清单](DEPLOYMENT.md)
 
 验收：
 

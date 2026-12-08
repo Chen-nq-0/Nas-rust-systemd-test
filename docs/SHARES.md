@@ -75,3 +75,67 @@ M6 尚未实现：本文先固定身份模型、特权接口与安全边界，�
 - Web 用户是否允许自助修改自己的 SMB 密码。
 - ACL 管理是否开放给普通目录，还是仅共享根目录。
 - NFS 的启用条件与顺序。
+
+## 8. 实施分步清单
+
+前置：用户在 NAS 执行 `sudo pacman -S --needed samba` 并确认版本（`pacman -Q samba`）；
+是否 `systemctl enable --now smb nmb` 需要单独授权。以下步骤按顺序实现，每步独立提交与验收。
+
+### 步骤 1：领域模型与校验（无特权）
+
+- 新增 `crates/nas-shares`：`ShareSpec`、共享名校验、允许根校验（`/data/files`、`/data/shares`）、
+  `rust-nas.conf` 模板渲染、`testparm` 输出解析。
+- 新增 `crates/nas-users`：Linux 用户名/组名校验、保留名单（`root`、`nobody`、`nasd`、`nas-privd`）、
+  UID 范围策略。
+- 验收：`cargo test -p nas-shares -p nas-users`；恶意名称、`..`、绝对路径、`[global]` 覆盖均被拒绝；
+  模板输出有 golden 测试。
+
+### 步骤 2：协议层
+
+- `crates/nas-protocol/src/privd.rs`：新增 `LinuxUsers`、`CreateLinuxUser`、`LockLinuxUser`、
+  `UnlockLinuxUser`、`DeleteLinuxUser`、`SetSambaPassword`、`SambaUsers`、`WriteShares`、`SambaStatus`
+  及对应错误码；`ShareSpec` 放在协议层供前端复用。
+- `crates/nas-protocol/src/lib.rs`：`LINUX_USERS_PATH`、`SHARES_PATH`、请求/响应 DTO。
+- 验收：native 与 wasm32 编译；序列化 round-trip；不引入系统调用。
+
+### 步骤 3：特权助手实现
+
+- `crates/nas-privd/src/main.rs`：固定路径 `/usr/bin/{useradd,usermod,userdel,smbpasswd,pdbedit,testparm,smbcontrol,systemctl}`；
+  密码只经 stdin；超时 10 秒；输出上限 4096 字节；审计 `action=linux_user.*|samba.password|share.write`。
+- 配置写入：读取现状 → 渲染候选 → 备份 `/etc/samba/rust-nas.conf` → 临时文件 → `testparm -s` 校验 →
+  原子重命名 → `smbcontrol all reload-config`；任一步失败恢复旧文件且不 reload。
+- 验收：参数校验与错误路径单测；非 root 环境验证拒绝；root 路径由部署验收覆盖。
+
+### 步骤 4：API 与审计
+
+- `crates/nas-api/src/shares.rs`、`users.rs` 扩展：RBAC（仅管理员写）、二次确认、审计
+  `share.create/update/delete`、`linux_user.create/lock/delete`、`samba.password`（不含明文）。
+- Samba 未安装或服务不可用时共享接口返回 503，不展示假状态。
+- 验收：401/403/422/409/503 测试；审计记录可查询；OpenAPI 同步。
+
+### 步骤 5：界面
+
+- 新增共享页与 Linux 用户管理区，沿用 `row_button` + `RowActionKind`、两段式确认与错误提示。
+- 验收：无头 Chrome 渲染与只读交互；写操作人工点一次确认。
+
+### 步骤 6：安装与配置
+
+- `deploy/install.sh`：创建 `/etc/samba/rust-nas.conf`（初始为空模板）、在 `smb.conf` 末尾追加
+  `include = /etc/samba/rust-nas.conf`（先备份原文件，已存在则不重复追加）；创建 `/data/shares`。
+- unit：`nasd.service` 增加 `After=smb.service`（`Wants` 可选），Samba 故障不阻塞面板启动。
+- 文档：部署与回滚步骤写入 `docs/DEPLOYMENT.md`。
+
+### 步骤 7：端到端验收矩阵
+
+1. 创建 Linux 用户 → 设置 SMB 密码 → `pdbedit -L` 可见。
+2. 创建共享 → `testparm` 通过 → reload → `smbclient` 授权读写成功、未授权拒绝。
+3. 删除共享后目录内容仍在；审计完整。
+4. 故意写入非法配置：`testparm` 拒绝、旧配置保留、服务不中断。
+5. 服务重启后面板状态与 `systemctl` 一致。
+6. 普通用户/只读用户不能调用任何写接口。
+
+### 依赖与风险
+
+- 步骤 1、2、4、5 不需要 root，可先实现与单测；步骤 3、6、7 需要 samba 与 root。
+- 任何一步都不允许把 SMB 密码写入命令行、审计、日志或 Git。
+- `smb.conf` 修改前必须备份；配置校验失败必须回滚，不接受“先写入再修复”。
