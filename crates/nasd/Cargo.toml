@@ -13,7 +13,7 @@ nas-files.workspace = true
 sqlx = { workspace = true, features = ["macros", "migrate"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "macros", "net", "rt", "signal", "time"] }
-tower-http = { version = "0.7.1", features = ["fs", "compression-gzip", "compression-br"] }
+tower-http = { version = "0.7.1", features = ["fs", "compression-gzip", "compression-br", "set-header"] }
 tower = "0.5.3"
 tracing.workspace = true
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }

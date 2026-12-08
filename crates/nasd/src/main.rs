@@ -10,7 +10,9 @@ use tokio::{
     signal::unix::{Signal, SignalKind, signal},
 };
 use tower::ServiceBuilder;
-use tower_http::{compression::CompressionLayer, services::ServeDir};
+use tower_http::{
+    compression::CompressionLayer, services::ServeDir, set_header::SetResponseHeaderLayer,
+};
 use tracing_subscriber::{EnvFilter, filter::LevelFilter};
 
 #[tokio::main(flavor = "current_thread")]
@@ -104,6 +106,10 @@ async fn run() -> Result<(), Box<dyn Error>> {
                         .br(true)
                         .quality(tower_http::compression::CompressionLevel::Fastest),
                 )
+                .layer(SetResponseHeaderLayer::overriding(
+                    axum::http::header::CACHE_CONTROL,
+                    axum::http::HeaderValue::from_static("no-cache"),
+                ))
                 .service(ServeDir::new(dist));
             router.fallback_service(static_files)
         }

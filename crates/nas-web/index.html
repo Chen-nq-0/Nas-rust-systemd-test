@@ -2,7 +2,7 @@
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
     <title>Rust NAS</title>
     <link data-trunk rel="rust" data-bin="nas-web" data-bindgen-target="web" data-wasm-opt="0">
     <link data-trunk rel="copy-file" href="assets/fonts/IBM-Plex-Sans-OFL.txt">
@@ -20,6 +20,37 @@
       body > p, noscript p {
         margin: 0;
         padding: 1rem;
+      }
+      #startup-status {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        font-size: 14px;
+      }
+      .nas-boot-bar {
+        position: relative;
+        overflow: hidden;
+        width: 140px;
+        height: 4px;
+        border-radius: 999px;
+        background: rgba(0, 0, 0, 0.08);
+      }
+      .nas-boot-bar::after {
+        content: "";
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        width: 45%;
+        border-radius: 999px;
+        background: #007aff;
+        animation: nas-boot-slide 1.1s ease-in-out infinite;
+      }
+      @keyframes nas-boot-slide {
+        from { left: -45%; }
+        to { left: 100%; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .nas-boot-bar::after { animation: none; left: 0; width: 100%; opacity: .5; }
       }
       .nas-visually-hidden {
         position: absolute;
@@ -101,7 +132,141 @@
     </script>
   </head>
   <body>
-    <p id="startup-status" role="status">正在加载 Rust NAS 渲染引擎…</p>
+    <p id="startup-status" role="status"><span>正在加载 Rust NAS 渲染引擎…</span><span class="nas-boot-bar" aria-hidden="true"></span></p>
     <noscript><p>请启用浏览器脚本以加载 Rust NAS 的 WebAssembly。</p></noscript>
+    <script>
+      (function () {
+        var FIELD_PREFIXES = [
+          'nas-box-username', 'nas-box-password', 'nas-box-confirm',
+          'nas-box-account-', 'nas-box-users-', 'nas-box-files-',
+          'nas-storage-device', 'nas-storage-mount',
+          'nas-shares-', 'nas-users-', 'nas-network-candidate-'
+        ];
+        var BUTTON_HINTS = ['submit', 'toggle', 'logout', 'prune', 'refresh', 'confirm-delete', 'cancel'];
+        function isField(id) {
+          if (!id) return false;
+          for (var i = 0; i < BUTTON_HINTS.length; i++) {
+            if (id.indexOf(BUTTON_HINTS[i]) >= 0) return false;
+          }
+          for (var i = 0; i < FIELD_PREFIXES.length; i++) {
+            if (id.indexOf(FIELD_PREFIXES[i]) === 0) return true;
+          }
+          return false;
+        }
+        var suppressFocusUntil = 0;
+        function proxy() { return document.getElementById('nas-ime'); }
+        function installSuppression() {
+          var ime = proxy();
+          if (!ime) {
+            window.setTimeout(installSuppression, 200);
+            return;
+          }
+          ime.addEventListener('focus', function () {
+            if (Date.now() < suppressFocusUntil) {
+              try { ime.blur(); } catch (e) {}
+              if (document.body && document.body.focus) {
+                try { document.body.focus({ preventScroll: true }); } catch (e) {}
+              }
+            }
+          });
+        }
+        installSuppression();
+        function fieldAt(x, y) {
+          var nodes = document.querySelectorAll('.nas-canvas-control');
+          for (var i = 0; i < nodes.length; i++) {
+            var node = nodes[i];
+            if (!isField(node.id)) continue;
+            var rect = node.getBoundingClientRect();
+            if (rect.width > 4 && rect.height > 4 && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
+              return node;
+            }
+          }
+          return null;
+        }
+        function focusProxy(x, y) {
+          var ime = proxy();
+          if (!ime) return false;
+          suppressFocusUntil = 0;
+          ime.style.position = 'fixed';
+          ime.style.left = Math.max(0, x - 8) + 'px';
+          ime.style.top = Math.max(0, y - 8) + 'px';
+          ime.style.width = '2px';
+          ime.style.height = '2px';
+          ime.style.opacity = '0';
+          ime.style.fontSize = '16px';
+          ime.style.pointerEvents = 'none';
+          ime.style.zIndex = '0';
+          try { ime.blur(); } catch (e) {}
+          try {
+            ime.focus({ preventScroll: true });
+          } catch (e) {
+            try { ime.focus(); } catch (e2) {}
+          }
+          return document.activeElement === ime;
+        }
+        var lastTouch = 0;
+        function guard() {
+          var now = Date.now();
+          if (now - lastTouch < 350) return false;
+          lastTouch = now;
+          return true;
+        }
+        function handleTouch(event) {
+          if (!guard()) return;
+          var point = (event.touches && event.touches[0]) || (event.changedTouches && event.changedTouches[0]);
+          if (!point) return;
+          var field = fieldAt(point.clientX, point.clientY);
+          if (field) {
+            focusProxy(point.clientX, point.clientY);
+          } else {
+            // 空白处触摸：先让 GPUI 处理点击，再在同一任务末尾/下一帧收起键盘，
+            // 避免被 GPUI 的焦点恢复覆盖。
+            var ime = proxy();
+            if (ime) {
+              suppressFocusUntil = Date.now() + 1500;
+              try { ime.blur(); } catch (e) {}
+              document.body.setAttribute('tabindex', '-1');
+              try { document.body.focus({ preventScroll: true }); } catch (e) {}
+              var until = Date.now() + 900;
+              var timer = window.setInterval(function () {
+                if (Date.now() > until) {
+                  window.clearInterval(timer);
+                  return;
+                }
+                var active = document.activeElement;
+                if (active && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT')) {
+                  try { active.blur(); } catch (e) {}
+                  try { document.body.focus({ preventScroll: true }); } catch (e) {}
+                }
+              }, 50);
+            }
+          }
+        }
+        // 在 touchend/pointerup 的捕获阶段处理：仍属于用户手势，且晚于 GPUI 的
+        // touchstart 焦点切换，避免被覆盖；iOS 允许在 touchend 同步聚焦。
+        document.addEventListener('touchend', handleTouch, { passive: true, capture: true });
+        document.addEventListener('pointerup', function (event) {
+          if (event.pointerType === 'touch' || event.pointerType === 'pen') {
+            handleTouch(event);
+          }
+        }, { passive: true, capture: true });
+        document.addEventListener('keydown', function (event) {
+          if (event.key === 'Enter' && !event.shiftKey) {
+            var ime = proxy();
+            if (ime) window.setTimeout(function () { try { ime.blur(); } catch (e) {} }, 0);
+          }
+        }, true);
+        if (window.visualViewport) {
+          window.visualViewport.addEventListener('resize', function () {
+            window.dispatchEvent(new Event('resize'));
+          });
+        }
+        window.__nasInputProxy = {
+          focus: focusProxy,
+          fieldAt: fieldAt,
+          blur: function () { var ime = proxy(); if (ime) ime.blur(); }
+        };
+      })();
+    </script>
   </body>
 </html>
