@@ -1491,6 +1491,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn storage_disks_require_session_and_reject_invalid_device_names()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (app, _database) = app().await?;
+        assert_eq!(
+            send(
+                &app,
+                Request::get(nas_protocol::STORAGE_DISKS_PATH).body(Body::empty())?
+            )
+            .await
+            .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let response = send(&app, bootstrap_request("admin", ADMIN_PASSWORD)).await;
+        let cookie = session_cookie(&response);
+        let request = Request::get(nas_protocol::STORAGE_DISKS_PATH)
+            .header(header::COOKIE, &cookie)
+            .body(Body::empty())?;
+        let response = send(&app, request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let listing: nas_protocol::DisksResponse =
+            serde_json::from_slice(&to_bytes(response.into_body(), 65536).await?)?;
+        assert!(!listing.disks.is_empty(), "本机应至少有一个块设备");
+        assert!(listing.disks.iter().all(|disk| disk.size_bytes > 0));
+        assert!(
+            listing.disks.iter().any(|disk| disk
+                .partitions
+                .iter()
+                .any(|part| part.mount_point.is_some())),
+            "应有已挂载的分区"
+        );
+
+        for name in ["SDA", "../etc", "sda;reboot"] {
+            let request = Request::get(format!("/api/v1/storage/disks/{name}/smart"))
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())?;
+            let status = send(&app, request).await.status();
+            assert!(
+                status == StatusCode::UNPROCESSABLE_ENTITY || status == StatusCode::NOT_FOUND,
+                "{name} -> {status}"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn metrics_stream_is_authenticated_and_stops_on_shutdown()
     -> Result<(), Box<dyn std::error::Error>> {
         use futures_util::StreamExt;
