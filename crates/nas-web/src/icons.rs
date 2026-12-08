@@ -20,6 +20,7 @@ pub(crate) enum Icon {
     Audit,
     Eye,
     EyeOff,
+    Activity,
 }
 
 pub(crate) fn nav_icon(icon: Icon, color: u32, scale: f32) -> impl IntoElement {
@@ -189,6 +190,15 @@ fn build(icon: Icon, bounds: Bounds<Pixels>) -> Option<Path> {
             builder.close();
             builder.move_to(p(0.20, 0.80));
             builder.line_to(p(0.80, 0.20));
+        }
+        Icon::Activity => {
+            // 心电波形：代表健康状态。
+            builder.move_to(p(0.10, 0.52));
+            builder.line_to(p(0.30, 0.52));
+            builder.line_to(p(0.42, 0.24));
+            builder.line_to(p(0.58, 0.78));
+            builder.line_to(p(0.70, 0.52));
+            builder.line_to(p(0.90, 0.52));
         }
     }
     builder.build().ok()

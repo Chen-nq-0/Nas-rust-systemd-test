@@ -167,7 +167,7 @@ fn grid_lines(color: u32) -> impl IntoElement {
             if width <= 0. || height <= 0. {
                 return;
             }
-            let base = rgba(color);
+            let base = rgba(color).opacity(0.85);
             let verticals = ((width / step) as usize).min(MAX_GRID_LINES);
             let horizontals = ((height / step) as usize).min(MAX_GRID_LINES);
 
@@ -187,8 +187,9 @@ fn grid_lines(color: u32) -> impl IntoElement {
             }
             for index in 0..=horizontals {
                 let y = bounds.origin.y + px(index as f32 * step);
-                // 越靠下越淡：顶部 100%，底部约 25%。
-                let fade = 1.0 - 0.75 * (index as f32 / horizontals.max(1) as f32);
+                // 越靠下越淡：顶部 100%，底部约 12%——卡片区几乎不再被网格穿透，
+                // 减少细线与卡片边缘的摩尔纹。
+                let fade = 1.0 - 0.88 * (index as f32 / horizontals.max(1) as f32);
                 window.paint_quad(quad(
                     Bounds::from_corners(
                         point(bounds.origin.x, y),
@@ -342,11 +343,13 @@ pub(crate) fn status_pill(label: impl Into<String>, tone: Tone) -> Div {
 ///
 /// `tone` 由占比决定（<70% 青、<90% 琥珀、否则红），`percent` 取值 0..=100。
 pub(crate) fn capacity_bar(percent: f64, tone: Tone) -> Div {
-    let ratio = (percent / 100.0).clamp(0.0, 1.0) as f32;
+    // 极低占用也保留 2% 的可视宽度，让「有一点点占用」看得见。
+    let ratio = ((percent / 100.0).clamp(0.0, 1.0) as f32).max(0.02);
     let p = theme::v3();
     // 填充用两色渐变（深色版本 -> 亮色版本），并按语义色发同色光。
     let (from, to, glow) = match tone {
-        Tone::Cyan => (0x0891b2_u32, theme::NEON_CYAN, 0x6622d3ee_u32),
+        // 低饱和青：与导航选中态的高饱和青区分开（用户要求收窄语义）。
+        Tone::Cyan => (0x0e7490_u32, 0x22d3ee, 0x3322d3ee_u32),
         Tone::Green => (0x059669_u32, theme::NEON_GREEN, 0x6634d399_u32),
         Tone::Amber => (0xd97706_u32, theme::NEON_AMBER, 0x66fbbf24_u32),
         Tone::Red => (0xdc2626_u32, theme::NEON_RED, 0x66f87171_u32),
@@ -390,6 +393,47 @@ pub(crate) fn capacity_tone(percent: f64) -> Tone {
     } else {
         Tone::Cyan
     }
+}
+
+/// 侧栏底部的轻量工具项：无边框、小字号、悬停才浮现底色。
+///
+/// 与导航项区分开——导航是主菜单，这些是「主题/动效/通知」等设置入口，
+/// 样式更轻，避免被误认为同一组导航。
+pub(crate) fn tool_item(
+    id: &'static str,
+    label: String,
+    marker: Option<&'static str>,
+) -> gpui::Stateful<Div> {
+    let p = theme::v3();
+    let mut item = div()
+        .id(id)
+        .relative()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .min_h(px(28.))
+        .px(px(8.))
+        .rounded(px(theme::V3_RADIUS_SM))
+        .text_size(px(theme::V3_FS_11))
+        .text_color(rgb(p.t3))
+        .cursor_pointer()
+        .hover(|mut style| {
+            style.background = Some(rgb(p.sunken).into());
+            style.text.color = Some(rgb(p.t2).into());
+            style
+        })
+        .child(label);
+    if let Some(marker) = marker {
+        item = item.child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, (), _, _| crate::platform::position_row_action(marker, bounds),
+            )
+            .absolute()
+            .inset_0(),
+        );
+    }
+    item
 }
 
 /// 数值/标识用等宽风格文本（IBM Plex Sans）。

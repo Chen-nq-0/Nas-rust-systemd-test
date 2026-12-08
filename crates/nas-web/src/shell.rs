@@ -205,7 +205,7 @@ pub(super) fn layout(
                     },
                 )),
         )
-        .child(div().w_full().max_w(px(900.)).child(page));
+        .child(div().w_full().max_w(px(1200.)).child(page));
     let p = theme::v3();
     div()
         .id("prototype")

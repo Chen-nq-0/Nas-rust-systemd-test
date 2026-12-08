@@ -3441,24 +3441,33 @@ fn marked_field(id: &'static str, field: Entity<TextField>) -> impl IntoElement 
 /// 行内按钮：Canvas 负责绘制，原生按钮负责键盘/读屏可达与点击回传。
 fn row_button(key: String, label: String, event: RowActionKind) -> gpui::Stateful<gpui::Div> {
     let marker = key.clone();
+    // v3 ghost 次按钮：透明底 + 细边框，悬停才浮现底色与边框高亮。
+    let p = theme::v3();
     div()
         .id(gpui::ElementId::Name(key.into()))
         .relative()
         .flex()
         .items_center()
         .justify_center()
-        .min_h(px(44.))
+        .gap(px(6.))
+        .min_h(px(36.))
         .min_w(px(44.))
-        .px(px(14.))
-        .rounded(px(10.))
+        .px(px(12.))
+        .rounded(px(theme::V3_RADIUS_MD))
         .border_1()
-        .border_color(rgb(shell::border()))
-        .bg(rgb(shell::panel()))
-        .text_color(rgb(shell::text()))
-        .text_size(px(13.))
+        .border_color(rgb(p.hair))
+        .bg(rgba(0x00000000))
+        .text_color(rgb(p.t2))
+        .text_size(px(theme::V3_FS_12))
+        .font_weight(gpui::FontWeight::MEDIUM)
         .cursor_pointer()
-        .hover(|style| style.bg(rgb(shell::subtle())))
-        .active(|style| style.bg(rgb(shell::border())))
+        .hover(|mut style| {
+            style.background = Some(rgb(p.sunken).into());
+            style.border_color = Some(rgb(p.hair_2).into());
+            style.text.color = Some(rgb(p.t1).into());
+            style
+        })
+        .active(|style| style.opacity(0.85))
         .child(label)
         .child(
             canvas(
@@ -3711,33 +3720,56 @@ impl Render for Prototype {
                         .on_click(move |_, _, _| platform::navigate(route.path()))
                     }),
             )
+            // 侧栏底部设置入口：轻量文字项，与导航项样式区分开。
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .pt(px(8.))
-                    .child(row_button(
-                        "theme-cycle".to_owned(),
-                        format!("主题：{}", theme::mode().label()),
-                        RowActionKind::CycleTheme,
-                    ))
-                    .child(row_button(
-                        "motion-cycle".to_owned(),
-                        format!("动效：{}", theme::motion().label()),
-                        RowActionKind::CycleMotion,
-                    ))
-                    .child(row_button(
-                        "notifications-toggle".to_owned(),
-                        if self.notifications_open {
-                            "收起通知".to_owned()
-                        } else if self.unread_notices > 0 {
-                            format!("通知 {}", self.unread_notices)
-                        } else {
-                            "通知".to_owned()
-                        },
-                        RowActionKind::ToggleNotifications,
-                    )),
+                    .flex_col()
+                    .gap(px(2.))
+                    .mt(px(theme::V3_SPACE_4))
+                    .pt(px(theme::V3_SPACE_3))
+                    .border_t_1()
+                    .border_color(rgb(theme::v3().hair))
+                    .child(
+                        neon::tool_item(
+                            "theme-cycle",
+                            format!("主题 · {}", theme::mode().label()),
+                            Some("theme-cycle"),
+                        )
+                        .on_click(|_, _, _| {
+                            let _ = platform::events_sender()
+                                .try_send(PlatformEvent::RowAction(RowActionKind::CycleTheme));
+                        }),
+                    )
+                    .child(
+                        neon::tool_item(
+                            "motion-cycle",
+                            format!("动效 · {}", theme::motion().label()),
+                            Some("motion-cycle"),
+                        )
+                        .on_click(|_, _, _| {
+                            let _ = platform::events_sender()
+                                .try_send(PlatformEvent::RowAction(RowActionKind::CycleMotion));
+                        }),
+                    )
+                    .child(
+                        neon::tool_item(
+                            "notifications-toggle",
+                            if self.notifications_open {
+                                "收起通知".to_owned()
+                            } else if self.unread_notices > 0 {
+                                format!("通知 · {}", self.unread_notices)
+                            } else {
+                                "通知".to_owned()
+                            },
+                            Some("notifications-toggle"),
+                        )
+                        .on_click(|_, _, _| {
+                            let _ = platform::events_sender().try_send(PlatformEvent::RowAction(
+                                RowActionKind::ToggleNotifications,
+                            ));
+                        }),
+                    ),
             );
         let page = div()
             .w_full()
@@ -4796,7 +4828,7 @@ impl Prototype {
                 .collect(),
         );
 
-        let mut rows = div().w_full().flex().flex_col().gap_2();
+        let mut rows = div().w_full().flex().flex_col().gap(px(20.));
         if self.storage_disks.is_empty() && !self.storage_loading {
             rows = rows.child(
                 neon::panel()
@@ -4879,11 +4911,18 @@ impl Prototype {
                         .when(disk.removable, |row| {
                             row.child(div().text_sm().child("可移动"))
                         })
-                        .child(row_button(
-                            format!("storage-{index}-smart"),
-                            "SMART 健康".to_owned(),
-                            RowActionKind::StorageSmart(disk.name.clone()),
-                        ))
+                        .child(
+                            row_button(
+                                format!("storage-{index}-smart"),
+                                "SMART".to_owned(),
+                                RowActionKind::StorageSmart(disk.name.clone()),
+                            )
+                            .child(icons::nav_icon(
+                                Icon::Activity,
+                                p.t2,
+                                0.78,
+                            )),
+                        )
                         .when(
                             self.storage_smart_loading.as_deref() == Some(disk.name.as_str()),
                             |row| {
@@ -4999,37 +5038,53 @@ impl Prototype {
                     .mount_point
                     .clone()
                     .unwrap_or_else(|| "未挂载".to_owned());
+                // 两行布局：第一行分区名+容量，第二行明细（用 · 分段，不再靠空格硬隔）。
                 let mut row = div()
                     .w_full()
                     .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
+                    .flex_col()
+                    .gap_1()
                     .py(px(theme::V3_SPACE_2))
                     .child(
                         div()
-                            .min_w(px(180.))
-                            .flex_1()
-                            .text_size(px(theme::V3_FS_13))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(rgb(p.t1))
-                            .child(format!(
-                                "分区 {} · {}",
-                                part.name,
-                                Self::format_size(part.size_bytes)
-                            )),
+                            .w_full()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_size(px(theme::V3_FS_13))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(rgb(p.t1))
+                                    .child(format!(
+                                        "分区 {} · {}",
+                                        part.name,
+                                        Self::format_size(part.size_bytes)
+                                    )),
+                            )
+                            .child(neon::pill(filesystem.clone(), neon::Tone::Cyan))
+                            .child(
+                                div()
+                                    .text_size(px(theme::V3_FS_12))
+                                    .text_color(rgb(p.t2))
+                                    .child(format!("挂载点 {mount}")),
+                            ),
                     )
                     .child(
+                        // 第二行：UUID 与分区状态，小字弱色。
                         div()
-                            .text_size(px(theme::V3_FS_12))
-                            .text_color(rgb(p.t2))
-                            .child(format!("{filesystem} · {uuid}")),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(theme::V3_FS_12))
-                            .text_color(rgb(p.t3))
-                            .child(format!("挂载点 {mount}")),
+                            .w_full()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_size(px(theme::V3_FS_12))
+                                    .text_color(rgb(p.t3))
+                                    .child(format!("UUID {uuid}")),
+                            ),
                     );
                 match &part.mount_point {
                     Some(mounted) if mounted.starts_with(nas_protocol::privd::MOUNT_ROOT) => {
@@ -5040,12 +5095,10 @@ impl Prototype {
                         ));
                     }
                     Some(_) => {
-                        row = row.child(
-                            div()
-                                .text_sm()
-                                .text_color(rgb(shell::muted()))
-                                .child("系统挂载，不在存储中心管理"),
-                        );
+                        row = row.child(neon::pill(
+                            "系统挂载（不在存储中心管理）",
+                            neon::Tone::Muted,
+                        ));
                     }
                     None => {
                         if admin {
@@ -5113,73 +5166,52 @@ impl Prototype {
 
         // SMART 已内嵌到各磁盘卡片，不再单独渲染面板。
 
-        let capacity_panel = self.storage_capacity.as_ref().map(|mounts| {
-            let mut panel = neon::panel()
+        // 容量总览摘要条：一行极简汇总（总容量 / 已用 / 占比），
+        // 各磁盘的细分占用已内嵌在磁盘卡片里，避免重复展示。
+        let capacity_summary = self.storage_capacity.as_ref().map(|mounts| {
+            let total: u64 = mounts.iter().map(|m| m.total_bytes).sum();
+            let used: u64 = mounts.iter().map(|m| m.used_bytes).sum();
+            let percent = if total == 0 {
+                0.0
+            } else {
+                used as f64 * 100.0 / total as f64
+            };
+            let tone = neon::capacity_tone(percent);
+            neon::panel()
                 .flex()
                 .flex_col()
                 .gap_3()
-                .p(px(theme::V3_SPACE_5))
+                .p(px(theme::V3_SPACE_4))
                 .child(
-                    div()
-                        .text_size(px(theme::V3_FS_17))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(rgb(p.t1))
-                        .child("挂载容量"),
-                );
-            for mount in mounts {
-                let percent = if mount.total_bytes == 0 {
-                    0.0
-                } else {
-                    mount.used_bytes as f64 * 100.0 / mount.total_bytes as f64
-                };
-                panel = panel.child(
                     div()
                         .w_full()
                         .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(
-                            div()
-                                .w_full()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .min_w(px(160.))
-                                        .flex_1()
-                                        .text_size(px(theme::V3_FS_13))
-                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                        .text_color(rgb(p.t1))
-                                        .child(format!("{} · {}", mount.source, mount.filesystem)),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(theme::V3_FS_12))
-                                        .text_color(rgb(p.t3))
-                                        .child(mount.mount_point.clone()),
-                                )
-                                .child(neon::pill(
-                                    format!("{percent:.0}%"),
-                                    neon::capacity_tone(percent),
-                                )),
-                        )
-                        .child(neon::capacity_bar(percent, neon::capacity_tone(percent)))
+                        .flex_wrap()
+                        .items_center()
+                        .gap_3()
                         .child(
                             div()
                                 .text_size(px(theme::V3_FS_12))
-                                .text_color(rgb(p.t2))
-                                .child(format!(
-                                    "{} / {} · 可用 {}",
-                                    Self::format_size(mount.used_bytes),
-                                    Self::format_size(mount.total_bytes),
-                                    Self::format_size(mount.available_bytes)
-                                )),
+                                .text_color(rgb(p.t3))
+                                .child("总容量"),
+                        )
+                        .child(neon::mono(Self::format_size(total), theme::V3_FS_17, p.t1))
+                        .child(
+                            div()
+                                .text_size(px(theme::V3_FS_12))
+                                .text_color(rgb(p.t3))
+                                .child("已用"),
+                        )
+                        .child(neon::mono(Self::format_size(used), theme::V3_FS_13, p.t2))
+                        .child(neon::pill(format!("{percent:.0}%"), tone))
+                        .child(
+                            div()
+                                .text_size(px(theme::V3_FS_12))
+                                .text_color(rgb(p.t3))
+                                .child(format!("{} 个挂载点", mounts.len())),
                         ),
-                );
-            }
-            panel
+                )
+                .child(neon::capacity_bar(percent, tone))
         });
 
         let mut mount_panel = neon::panel()
@@ -5272,18 +5304,33 @@ impl Prototype {
             .w_full()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap(px(20.))
+            // 说明与刷新按钮同一行：说明占满左侧，按钮贴右，不再孤立悬空。
             .child(
                 div()
-                    .text_size(px(theme::V3_FS_13))
-                    .text_color(rgb(p.t2))
-                    .child(STORAGE_DESCRIPTION),
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(240.))
+                            .text_size(px(theme::V3_FS_13))
+                            .text_color(rgb(p.t2))
+                            .child(STORAGE_DESCRIPTION),
+                    )
+                    .child(
+                        row_button(
+                            "storage-reload".to_owned(),
+                            "刷新".to_owned(),
+                            RowActionKind::StorageReload,
+                        )
+                        .child(icons::nav_icon(Icon::Storage, p.t2, 0.78)),
+                    ),
             )
-            .child(div().flex().flex_wrap().gap_2().child(row_button(
-                "storage-reload".to_owned(),
-                "刷新".to_owned(),
-                RowActionKind::StorageReload,
-            )))
             .children(
                 self.storage_note
                     .iter()
@@ -5305,7 +5352,7 @@ impl Prototype {
                         .child(motion::skeleton(260., 14.)),
                 )
             })
-            .children(capacity_panel)
+            .children(capacity_summary)
             .children(swap_panel)
             .child(rows)
             .children(
