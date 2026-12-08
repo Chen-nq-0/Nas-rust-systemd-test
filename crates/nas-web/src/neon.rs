@@ -338,6 +338,47 @@ pub(crate) fn status_pill(label: impl Into<String>, tone: Tone) -> Div {
         .child(pill(label, tone))
 }
 
+/// 容量进度条：轨道 + 填充 + 发光，按占比着色。
+///
+/// `tone` 由占比决定（<70% 青、<90% 琥珀、否则红），`percent` 取值 0..=100。
+pub(crate) fn capacity_bar(percent: f64, tone: Tone) -> Div {
+    let ratio = (percent / 100.0).clamp(0.0, 1.0) as f32;
+    let p = theme::v3();
+    div()
+        .relative()
+        .w_full()
+        .h(px(6.))
+        .rounded(px(3.))
+        .bg(rgb(p.sunken))
+        .overflow_hidden()
+        .child(
+            div()
+                .absolute()
+                .left(px(0.))
+                .top(px(0.))
+                .bottom(px(0.))
+                .w(gpui::relative(ratio))
+                .rounded(px(3.))
+                .bg(rgb(tone.fg()))
+                .shadow(vec![
+                    BoxShadow::new(px(0.), px(0.), rgba(0x3322d3ee).into())
+                        .blur_radius(px(8.))
+                        .spread_radius(px(0.)),
+                ]),
+        )
+}
+
+/// 按占用百分比选语义色。
+pub(crate) fn capacity_tone(percent: f64) -> Tone {
+    if percent >= 90.0 {
+        Tone::Red
+    } else if percent >= 70.0 {
+        Tone::Amber
+    } else {
+        Tone::Cyan
+    }
+}
+
 /// 面板容器：实色底 + 细边框 + 圆角 + 阴影 + 顶部高光线。
 ///
 /// 供后续页面复用；概览页当前用 `dashboard::panel` 的带标题版本。

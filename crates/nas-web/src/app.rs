@@ -2099,7 +2099,7 @@ impl Prototype {
         let mut card = div()
             .relative()
             .overflow_hidden()
-            .w(px(392.))
+            .w(px(428.))
             .max_w_full()
             .p(px(theme::V3_SPACE_8))
             .flex()
@@ -2160,20 +2160,56 @@ impl Prototype {
                 .child(field_label("用户名"))
                 .child(self.username_field.clone())
                 .child(field_label("密码"))
-                .child(self.password_field.clone())
                 .child(
-                    control(
-                        "nas-box-password-toggle",
-                        if self.password_visible {
-                            "隐藏密码"
-                        } else {
-                            "显示密码"
-                        },
-                        false,
-                    )
-                    .w(px(108.))
-                    .text_sm()
-                    .on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.toggle_password(cx))),
+                    // 密码框 + 内嵌眼睛图标（叠在输入框右侧，不额外占一行）。
+                    div()
+                        .relative()
+                        .w_full()
+                        .child(self.password_field.clone())
+                        .child(
+                            div()
+                                .id("nas-box-password-toggle")
+                                .absolute()
+                                .right(px(8.))
+                                .top(px(0.))
+                                .bottom(px(0.))
+                                .w(px(32.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(theme::V3_RADIUS_SM))
+                                .cursor_pointer()
+                                .text_color(rgb(p.t3))
+                                .hover(|mut style| {
+                                    style.text.color = Some(rgb(p.t2).into());
+                                    style
+                                })
+                                .child(icons::nav_icon(
+                                    if self.password_visible {
+                                        Icon::EyeOff
+                                    } else {
+                                        Icon::Eye
+                                    },
+                                    p.t3,
+                                    0.92,
+                                ))
+                                .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                                    view.toggle_password(cx)
+                                }))
+                                .child(
+                                    canvas(
+                                        |_, _, _| (),
+                                        |bounds, (), _, _| {
+                                            platform::position_control(
+                                                "nas-box-password-toggle",
+                                                bounds,
+                                            );
+                                        },
+                                    )
+                                    .absolute()
+                                    .inset_0(),
+                                ),
+                        ),
                 );
             if show_confirm {
                 card = card
@@ -2258,6 +2294,35 @@ impl Prototype {
                         )
                         .absolute()
                         .inset_0(),
+                    ),
+            )
+            // 底部状态行：呼吸点 + ONLINE + 版本，v3 稿的科技感细节。
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(8.))
+                    .mt(px(theme::V3_SPACE_2))
+                    .child(neon::breath_dot(neon::Tone::Green))
+                    .child(
+                        div()
+                            .text_size(px(theme::V3_FS_10))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(rgb(p.t3))
+                            .child("ONLINE"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(theme::V3_FS_10))
+                            .text_color(rgb(p.t3))
+                            .child("·"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(theme::V3_FS_10))
+                            .text_color(rgb(p.t3))
+                            .child(concat!("v", env!("CARGO_PKG_VERSION"))),
                     ),
             )
             .into_any_element(),
@@ -4616,6 +4681,7 @@ impl Prototype {
 
     fn render_storage_live(&self, _cx: &mut Context<Self>) -> impl IntoElement {
         let admin = self.is_admin();
+        let p = theme::v3();
         let mut actions: Vec<(String, String, RowActionKind)> = vec![(
             "storage-reload".to_owned(),
             "刷新存储".to_owned(),
@@ -4692,22 +4758,33 @@ impl Prototype {
 
         let mut rows = div().w_full().flex().flex_col().gap_2();
         if self.storage_disks.is_empty() && !self.storage_loading {
-            rows = rows.child(shell::empty_state(
-                "未读取到块设备",
-                "检查权限或连接磁盘后刷新；SMART 需要特权助手可用。",
-            ));
+            rows = rows.child(
+                neon::panel()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .p(px(theme::V3_SPACE_6))
+                    .child(
+                        div()
+                            .text_size(px(theme::V3_FS_14))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.t1))
+                            .child("未读取到块设备"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(theme::V3_FS_12))
+                            .text_color(rgb(p.t2))
+                            .child("检查权限或连接磁盘后刷新；SMART 需要特权助手可用。"),
+                    ),
+            );
         }
         for (index, disk) in self.storage_disks.iter().enumerate() {
-            let mut card = div()
-                .w_full()
+            let mut card = neon::panel()
                 .flex()
                 .flex_col()
-                .gap_2()
-                .p(px(16.))
-                .border_1()
-                .border_color(rgb(shell::border()))
-                .rounded(px(12.))
-                .bg(rgb(shell::panel()))
+                .gap_3()
+                .p(px(theme::V3_SPACE_5))
                 .child(
                     div()
                         .flex()
@@ -4716,27 +4793,36 @@ impl Prototype {
                         .gap_2()
                         .child(
                             div()
-                                .text_size(px(15.))
+                                .text_size(px(theme::V3_FS_17))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(rgb(p.t1))
                                 .child(format!(
                                     "{} · {}",
                                     disk.name,
                                     disk.model.clone().unwrap_or_else(|| "未知型号".to_owned())
                                 )),
                         )
-                        .child(div().text_sm().text_color(rgb(shell::muted())).child(
-                            motion::animated_bytes(
-                                &format!("disk-size-{}", disk.name),
-                                disk.size_bytes,
-                            ),
-                        ))
-                        .child(div().text_sm().text_color(rgb(shell::muted())).child(
+                        .child(neon::pill(
                             if disk.rotational {
                                 "机械硬盘"
                             } else {
                                 "固态硬盘"
                             },
+                            if disk.rotational {
+                                neon::Tone::Violet
+                            } else {
+                                neon::Tone::Cyan
+                            },
                         ))
+                        .child(
+                            div()
+                                .text_size(px(theme::V3_FS_13))
+                                .text_color(rgb(p.t2))
+                                .child(motion::animated_bytes(
+                                    &format!("disk-size-{}", disk.name),
+                                    disk.size_bytes,
+                                )),
+                        )
                         .when(disk.bus.is_some(), |row| {
                             row.child(div().text_sm().text_color(rgb(shell::muted())).child(
                                 format!(
@@ -4791,11 +4877,14 @@ impl Prototype {
                     .flex_wrap()
                     .items_center()
                     .gap_2()
+                    .py(px(theme::V3_SPACE_2))
                     .child(
                         div()
                             .min_w(px(180.))
                             .flex_1()
-                            .text_size(px(13.))
+                            .text_size(px(theme::V3_FS_13))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(rgb(p.t1))
                             .child(format!(
                                 "分区 {} · {}",
                                 part.name,
@@ -4804,14 +4893,14 @@ impl Prototype {
                     )
                     .child(
                         div()
-                            .text_sm()
-                            .text_color(rgb(shell::muted()))
+                            .text_size(px(theme::V3_FS_12))
+                            .text_color(rgb(p.t2))
                             .child(format!("{filesystem} · {uuid}")),
                     )
                     .child(
                         div()
-                            .text_sm()
-                            .text_color(rgb(shell::muted()))
+                            .text_size(px(theme::V3_FS_12))
+                            .text_color(rgb(p.t3))
                             .child(format!("挂载点 {mount}")),
                     );
                 match &part.mount_point {
@@ -4845,7 +4934,10 @@ impl Prototype {
             rows = rows.child(motion::card_in(
                 format!("disk-{}", disk.name),
                 index,
-                card.hover(|style| style.shadow_md()),
+                card.hover(|mut style| {
+                    style.box_shadow = Some(neon::panel_hover_shadow());
+                    style
+                }),
             ));
         }
 
@@ -4876,47 +4968,67 @@ impl Prototype {
             .flatten()
             .collect::<Vec<_>>()
             .join(" · ");
-            div()
-                .w_full()
+            let tone = match health.passed {
+                Some(true) => neon::Tone::Green,
+                Some(false) => neon::Tone::Red,
+                None => neon::Tone::Muted,
+            };
+            neon::panel()
                 .flex()
                 .flex_col()
-                .gap_1()
-                .p(px(12.))
-                .bg(rgb(shell::panel()))
-                .border_1()
-                .border_color(rgb(shell::border()))
-                .rounded_md()
+                .gap_2()
+                .p(px(theme::V3_SPACE_4))
                 .child(
                     div()
-                        .text_size(px(13.))
-                        .child(format!("{} · {verdict}", health.device)),
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_size(px(theme::V3_FS_13))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(rgb(p.t1))
+                                .child(health.device.clone()),
+                        )
+                        .child(neon::pill(verdict.clone(), tone)),
                 )
                 .when(!details.is_empty(), |panel| {
                     panel.child(
                         div()
-                            .text_sm()
-                            .text_color(rgb(shell::muted()))
+                            .text_size(px(theme::V3_FS_12))
+                            .text_color(rgb(p.t2))
                             .child(details),
                     )
                 })
         });
 
-        let capacity_panel =
-            self.storage_capacity.as_ref().map(|mounts| {
-                let mut panel = div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(div().text_size(px(13.)).child("挂载容量"));
-                for mount in mounts {
-                    let percent = if mount.total_bytes == 0 {
-                        0.0
-                    } else {
-                        mount.used_bytes as f64 * 100.0 / mount.total_bytes as f64
-                    };
-                    panel =
-                        panel.child(
+        let capacity_panel = self.storage_capacity.as_ref().map(|mounts| {
+            let mut panel = neon::panel()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .p(px(theme::V3_SPACE_5))
+                .child(
+                    div()
+                        .text_size(px(theme::V3_FS_17))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.t1))
+                        .child("挂载容量"),
+                );
+            for mount in mounts {
+                let percent = if mount.total_bytes == 0 {
+                    0.0
+                } else {
+                    mount.used_bytes as f64 * 100.0 / mount.total_bytes as f64
+                };
+                panel = panel.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
                             div()
                                 .w_full()
                                 .flex()
@@ -4927,36 +5039,57 @@ impl Prototype {
                                     div()
                                         .min_w(px(160.))
                                         .flex_1()
-                                        .text_size(px(13.))
+                                        .text_size(px(theme::V3_FS_13))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(rgb(p.t1))
                                         .child(format!("{} · {}", mount.source, mount.filesystem)),
                                 )
                                 .child(
                                     div()
-                                        .text_sm()
-                                        .text_color(rgb(shell::muted()))
+                                        .text_size(px(theme::V3_FS_12))
+                                        .text_color(rgb(p.t3))
                                         .child(mount.mount_point.clone()),
                                 )
-                                .child(div().text_sm().text_color(rgb(shell::muted())).child(
-                                    format!(
-                                        "{} / {}（{percent:.0}%）· 可用 {}",
-                                        Self::format_size(mount.used_bytes),
-                                        Self::format_size(mount.total_bytes),
-                                        Self::format_size(mount.available_bytes)
-                                    ),
+                                .child(neon::pill(
+                                    format!("{percent:.0}%"),
+                                    neon::capacity_tone(percent),
                                 )),
-                        );
-                }
-                panel
-            });
+                        )
+                        .child(neon::capacity_bar(percent, neon::capacity_tone(percent)))
+                        .child(
+                            div()
+                                .text_size(px(theme::V3_FS_12))
+                                .text_color(rgb(p.t2))
+                                .child(format!(
+                                    "{} / {} · 可用 {}",
+                                    Self::format_size(mount.used_bytes),
+                                    Self::format_size(mount.total_bytes),
+                                    Self::format_size(mount.available_bytes)
+                                )),
+                        ),
+                );
+            }
+            panel
+        });
 
-        let mut mount_panel = div().w_full().flex().flex_col().gap_2();
+        let mut mount_panel = neon::panel()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p(px(theme::V3_SPACE_5));
         if admin {
             mount_panel = mount_panel
-                .child(div().text_size(px(13.)).child("受控挂载"))
                 .child(
                     div()
-                        .text_sm()
-                        .text_color(rgb(shell::muted()))
+                        .text_size(px(theme::V3_FS_17))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.t1))
+                        .child("受控挂载"),
+                )
+                .child(
+                    div()
+                        .text_size(px(theme::V3_FS_12))
+                        .text_color(rgb(p.t2))
                         .child("目标固定为 /data/mnt/<挂载点名>，使用 nosuid,nodev；挂载点必须为空，失败会自动回滚。"),
                 )
                 .child(
@@ -5032,8 +5165,8 @@ impl Prototype {
             .gap_3()
             .child(
                 div()
-                    .text_sm()
-                    .text_color(rgb(shell::muted()))
+                    .text_size(px(theme::V3_FS_13))
+                    .text_color(rgb(p.t2))
                     .child(STORAGE_DESCRIPTION),
             )
             .child(div().flex().flex_wrap().gap_2().child(row_button(
@@ -5048,8 +5181,8 @@ impl Prototype {
             )
             .children(self.storage_error.iter().map(|error| {
                 div()
-                    .text_sm()
-                    .text_color(rgb(shell::danger()))
+                    .text_size(px(theme::V3_FS_12))
+                    .text_color(rgb(p.red))
                     .child(error.clone())
             }))
             .when(self.storage_loading, |page| {

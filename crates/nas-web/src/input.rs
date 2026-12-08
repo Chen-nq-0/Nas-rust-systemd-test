@@ -773,7 +773,8 @@ impl Render for TextField {
             .rounded(px(8.))
             .bg(rgb(crate::theme::v3().sunken))
             .border_1()
-            .border_color(rgb(crate::theme::v3().hair))
+            // 未聚焦也要能看清框体轮廓：白色 8% 叠加在近黑底上约等于 #1F2027。
+            .border_color(rgba(crate::theme::v3().field_border))
             .text_size(px(crate::theme::V3_FS_14))
             .line_height(px(20.))
             .text_color(rgb(crate::theme::v3().t1))

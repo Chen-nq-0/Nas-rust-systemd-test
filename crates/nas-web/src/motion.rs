@@ -169,20 +169,26 @@ pub(crate) fn skeleton(width: f32, height: f32) -> AnyElement {
     let base = div()
         .w(px(width))
         .h(px(height))
-        .rounded_md()
+        .rounded(px(theme::V3_RADIUS_XS))
         .bg(rgb(theme::v3().sunken))
         .overflow_hidden()
         .relative();
     if theme::reduced_motion() {
         return base.into_any_element();
     }
+    // 高光在深色底上要很淡（6%），浅色底上稍强（35%），否则深色下像白条。
+    let shimmer = if theme::dark() {
+        rgba(0xffffff10)
+    } else {
+        rgba(0xffffff59)
+    };
     base.child(
         div()
             .absolute()
             .top(px(0.))
             .bottom(px(0.))
             .w(px(width * 0.34))
-            .bg(rgba(0xffffffaa))
+            .bg(shimmer)
             .with_animation(
                 "nas-skeleton-shimmer",
                 Animation::new(Duration::from_millis(1100)).repeat(),

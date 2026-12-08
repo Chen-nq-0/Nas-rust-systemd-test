@@ -18,6 +18,8 @@ pub(crate) enum Icon {
     Account,
     Users,
     Audit,
+    Eye,
+    EyeOff,
 }
 
 pub(crate) fn nav_icon(icon: Icon, color: u32, scale: f32) -> impl IntoElement {
@@ -166,6 +168,27 @@ fn build(icon: Icon, bounds: Bounds<Pixels>) -> Option<Path> {
                 builder.move_to(p(0.36, y));
                 builder.line_to(p(0.64, y));
             }
+        }
+        Icon::Eye => {
+            // 眼睛轮廓：两段弧用直线近似 + 瞳孔。
+            builder.move_to(p(0.12, 0.50));
+            builder.curve_to(p(0.88, 0.50), p(0.50, 0.20));
+            builder.curve_to(p(0.12, 0.50), p(0.50, 0.80));
+            builder.close();
+            builder.move_to(p(0.62, 0.50));
+            builder.curve_to(p(0.50, 0.62), p(0.62, 0.62));
+            builder.curve_to(p(0.38, 0.50), p(0.50, 0.62));
+            builder.curve_to(p(0.50, 0.38), p(0.38, 0.50));
+            builder.curve_to(p(0.62, 0.50), p(0.50, 0.38));
+            builder.close();
+        }
+        Icon::EyeOff => {
+            builder.move_to(p(0.12, 0.50));
+            builder.curve_to(p(0.88, 0.50), p(0.50, 0.20));
+            builder.curve_to(p(0.12, 0.50), p(0.50, 0.80));
+            builder.close();
+            builder.move_to(p(0.20, 0.80));
+            builder.line_to(p(0.80, 0.20));
         }
     }
     builder.build().ok()

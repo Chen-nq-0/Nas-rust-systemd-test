@@ -189,6 +189,8 @@ pub struct V3Palette {
     pub hair_2: u32,
     /// 网格线颜色（不透明；由绘制时统一降 alpha）。
     pub grid: u32,
+    /// 输入框未聚焦边框（白色 8% / 深色 8%，0xRRGGBBAA）。
+    pub field_border: u32,
     /// 主文字。
     pub t1: u32,
     /// 次文字。
@@ -221,6 +223,7 @@ pub const V3_DARK: V3Palette = V3Palette {
     hair: 0x1e2330,
     hair_2: 0x2f3646,
     grid: 0x0d0f16,
+    field_border: 0xffffff14,
     t1: 0xe8edf5,
     t2: 0x8b96a8,
     t3: 0x5a6478,
@@ -246,6 +249,7 @@ pub const V3_LIGHT: V3Palette = V3Palette {
     hair: 0xdde3ee,
     hair_2: 0xb9c3d4,
     grid: 0x0a0f172a,
+    field_border: 0x0f172a14,
     t1: 0x0f172a,
     t2: 0x52627a,
     t3: 0x8494ac,
