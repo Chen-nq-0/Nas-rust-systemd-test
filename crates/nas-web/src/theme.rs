@@ -236,7 +236,7 @@ pub const V3_DARK: V3Palette = V3Palette {
     field_border: 0xffffff14,
     t1: 0xe8edf5,
     t2: 0x9aa5b6,
-    t3: 0x7a8496,
+    t3: 0x8b96a8,
     ident: 0x8b96a8,
     track: 0x263041,
     scrim: 0x020408c7,

@@ -4721,11 +4721,18 @@ impl Prototype {
                         "上级".to_owned(),
                         RowActionKind::FilesUp,
                     ))
-                    .child(primary_button(
-                        "files-upload".to_owned(),
-                        "上传".to_owned(),
-                        RowActionKind::FilesUpload,
-                    ))
+                    // 空状态下隐藏工具栏上传按钮：空状态卡内已有「上传文件」，
+                    // 避免同一动作出现两处（与共享页「新建共享」同一逻辑）。
+                    .when(
+                        !self.files_entries.is_empty() || self.files_loading,
+                        |bar| {
+                            bar.child(primary_button(
+                                "files-upload".to_owned(),
+                                "上传".to_owned(),
+                                RowActionKind::FilesUpload,
+                            ))
+                        },
+                    )
                     .child(row_button(
                         "files-sort".to_owned(),
                         "切换排序".to_owned(),

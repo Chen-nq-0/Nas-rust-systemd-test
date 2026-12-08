@@ -696,9 +696,20 @@ pub(crate) fn tone_label(label: impl Into<String>, tone: Tone) -> Div {
         .child(label.into())
 }
 
-/// 表格行悬停底色：白色 4%（深色下 sunken 太暗，看不出悬停）。
+/// 表格行悬停底色。
+///
+/// 必须**预混**成不透明色：直接返回 `rgba(0xffffff0a)` 会被当作「替换背景」，
+/// 而 alpha 叠加后反而比面板更暗（实测 #0F121B → #0F1014），悬停看不出来。
+/// 这里按 surface(#0F121B) 与白色 4% 预混得到 #16191F 附近，确保比常态更亮。
 pub(crate) fn row_hover_bg() -> gpui::Rgba {
-    rgba(0xffffff0a)
+    let p = theme::v3();
+    if theme::dark() {
+        // surface #0F121B 与白色 4% 预混
+        rgb(0x161a22)
+    } else {
+        // 浅色：surface #FFFFFF 与黑色 4% 预混
+        rgb(p.sunken)
+    }
 }
 
 /// 侧栏底部的轻量工具项：无边框、小字号、悬停才浮现底色。
