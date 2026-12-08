@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use nas_protocol::ShareSpec;
 
 /// 允许作为共享根目录的路径。
-pub const SHARE_ROOTS: [&str; 2] = ["/data/files", "/data/shares"];
+pub const SHARE_ROOTS: [&str; 1] = ["/data/nas"];
 /// Samba 保留或会覆盖内置行为的共享名。
 pub const RESERVED_SHARES: [&str; 4] = ["global", "homes", "printers", "ipc$"];
 
@@ -63,7 +63,7 @@ pub fn validate(spec: &ShareSpec) -> Result<(), &'static str> {
         return Err("共享名只允许 1-32 个字母、数字、点、下划线或连字符，且不能使用保留名");
     }
     if !valid_share_path(&spec.path) {
-        return Err("共享路径必须位于 /data/files 或 /data/shares 之下");
+        return Err("共享路径必须位于 /data/nas 之下");
     }
     if !valid_create_mask(&spec.create_mask) {
         return Err("创建掩码必须是三位或四位八进制数");
@@ -145,25 +145,21 @@ mod tests {
 
     #[test]
     fn share_paths_stay_inside_allowed_roots() {
-        for path in [
-            "/data/files/media",
-            "/data/shares/team/2026",
-            "/data/files/a b",
-        ] {
+        for path in ["/data/nas/media", "/data/nas/team/2026", "/data/nas/a b"] {
             assert!(valid_share_path(path), "{path}");
         }
         for path in [
             "/",
             "/data",
-            "/data/files",
+            "/data/nas",
             "/etc",
-            "/data/files/../etc",
-            "/data/files/./x",
-            "/data/files//x",
-            "/data/files/x/",
-            "data/files/x",
-            "/data/files/x;reboot",
-            "/data/files/x#y",
+            "/data/nas/../etc",
+            "/data/nas/./x",
+            "/data/nas//x",
+            "/data/nas/x/",
+            "data/nas/x",
+            "/data/nas/x;reboot",
+            "/data/nas/x#y",
         ] {
             assert!(!valid_share_path(path), "{path}");
         }
@@ -178,7 +174,7 @@ mod tests {
         assert!(!valid_create_mask("064"));
         assert!(!valid_create_mask("abcd"));
 
-        let mut spec = share("media", "/data/files/media");
+        let mut spec = share("media", "/data/nas/media");
         spec.valid_users = vec!["alice".to_owned()];
         spec.valid_groups = vec!["nas-smb-media".to_owned()];
         assert!(validate(&spec).is_ok());
@@ -190,17 +186,17 @@ mod tests {
         assert!(validate(&spec).is_err());
         spec.path = "/etc".to_owned();
         assert!(validate(&spec).is_err());
-        spec.path = "/data/files/media".to_owned();
+        spec.path = "/data/nas/media".to_owned();
         spec.create_mask = "0688".to_owned();
         assert!(validate(&spec).is_err());
     }
 
     #[test]
     fn config_rendering_is_deterministic() {
-        let mut media = share("media", "/data/files/media");
+        let mut media = share("media", "/data/nas/media");
         media.read_only = false;
         media.valid_users = vec!["alice".to_owned(), "bob".to_owned()];
-        let mut docs = share("docs", "/data/shares/docs");
+        let mut docs = share("docs", "/data/nas/docs");
         docs.valid_users = vec!["alice".to_owned()];
         docs.valid_groups = vec!["nas-smb-media".to_owned()];
         docs.create_mask = "0644".to_owned();
@@ -211,14 +207,14 @@ mod tests {
 # 由 /etc/samba/smb.conf 的 include 引入。
 
 [media]
-   path = /data/files/media
+   path = /data/nas/media
    read only = no
    browseable = yes
    create mask = 0664
    valid users = alice, bob
 
 [docs]
-   path = /data/shares/docs
+   path = /data/nas/docs
    read only = yes
    browseable = yes
    create mask = 0644

@@ -322,7 +322,7 @@ mod tests {
     fn sample_share() -> ShareSpec {
         ShareSpec {
             name: "media".to_owned(),
-            path: "/data/files/media".to_owned(),
+            path: "/data/nas/media".to_owned(),
             read_only: true,
             valid_users: vec!["alice".to_owned()],
             valid_groups: vec!["media".to_owned()],

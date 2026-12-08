@@ -27,7 +27,7 @@ ProtectSystem=strict
 # 账号工具需要的 /etc 写权限由短生命周期单元单独获得。
 # networkd 候选事务只写 /etc/systemd/network 与独立的备份/状态目录；
 # 应用与自动回滚都会写审计日志到 journald。
-ReadWritePaths=/data/mnt /etc/systemd/network -/var/lib/rust-nas/network-backup -/var/lib/rust-nas/network-transactions -/etc/samba -/var/lib/samba -/var/cache/samba -/run/samba -/data/shares -/data/files
+ReadWritePaths=/etc/systemd/network /data/mnt -/var/lib/rust-nas/network-backup -/var/lib/rust-nas/network-transactions -/etc/samba -/var/lib/samba -/var/cache/samba -/run/samba
 ProtectHome=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes

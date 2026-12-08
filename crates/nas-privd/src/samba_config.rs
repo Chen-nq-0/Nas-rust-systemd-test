@@ -338,7 +338,7 @@ pub(crate) async fn share_acl(path: &str, entry: Option<SetShareAclRequest>) -> 
         if info.uid() != 0 || info.mode() & 0o022 != 0 {
             return invalid_request("共享根的祖先目录必须由 root 拥有且不可被组/其他用户写入");
         }
-        if directory == Path::new("/data/shares") {
+        if directory == Path::new("/data/nas") {
             break;
         }
         ancestor = directory.parent();

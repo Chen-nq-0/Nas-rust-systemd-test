@@ -1866,7 +1866,7 @@ mod tests {
 
         let invalid = json!({
             "name": "global",
-            "path": "/data/files/media",
+            "path": "/data/nas/media",
             "read_only": true,
             "valid_users": [],
             "valid_groups": [],
@@ -1886,7 +1886,7 @@ mod tests {
 
         let valid = json!({
             "name": "media",
-            "path": "/data/files/media",
+            "path": "/data/nas/media",
             "read_only": false,
             "valid_users": ["alice"],
             "valid_groups": [],
@@ -1917,7 +1917,7 @@ mod tests {
 
         // 直接写入一行，验证同名共享返回 409。
         sqlx::query(
-            "INSERT INTO shares (name, path, read_only, valid_users, valid_groups, create_mask, browseable, created_at, updated_at)              VALUES ('media', '/data/files/media', 0, '', '', '0664', 1, 1, 1)",
+            "INSERT INTO shares (name, path, read_only, valid_users, valid_groups, create_mask, browseable, created_at, updated_at)              VALUES ('media', '/data/nas/media', 0, '', '', '0664', 1, 1, 1)",
         )
         .execute(&database)
         .await?;
@@ -1947,7 +1947,7 @@ mod tests {
             &reader_cookie,
             json!({
                 "name": "docs",
-                "path": "/data/shares/docs",
+                "path": "/data/nas/docs",
                 "read_only": true,
                 "valid_users": [],
                 "valid_groups": [],
@@ -2103,7 +2103,7 @@ mod tests {
         let response = send(&app, bootstrap_request("admin", ADMIN_PASSWORD)).await;
         let cookie = session_cookie(&response);
         let spec = json!({
-            "name": "media", "path": "/data/shares/media", "read_only": true, "valid_users": ["alice"],
+            "name": "media", "path": "/data/nas/media", "read_only": true, "valid_users": ["alice"],
             "valid_groups": [], "create_mask": "0664", "browseable": true,
         });
         let create_request = || {

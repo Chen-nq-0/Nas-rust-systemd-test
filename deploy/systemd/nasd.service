@@ -26,6 +26,7 @@ CapabilityBoundingSet=
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectSystem=strict
+ReadWritePaths=/data/nas
 ProtectHome=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes

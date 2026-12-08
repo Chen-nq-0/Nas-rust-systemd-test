@@ -29,7 +29,6 @@ if [[ -x /usr/bin/testparm ]]; then
         echo "保留现有 Samba 配置，请在 [global] 下接入 $samba_include 后重试" >&2
         exit 1
     fi
-    install -d -o root -g root -m 0755 /data/shares
     if [[ ! -e "$samba_include" ]]; then
         install -o root -g root -m 0644 /dev/null "$samba_include"
     fi
@@ -48,10 +47,11 @@ fi
 
 install -d -m 0755 "$bin_dir" "$web_dir" "$config_dir"
 # 文件中心共享根目录：属主为 nasd，权限 0750，仅供服务与管理员访问。
-files_root=/data/files
+files_root=/data/nas
 install -d -m 0750 -o nasd -g nasd "$files_root"
 # 受控挂载根目录：nas-privd 只允许在这里创建挂载点与执行挂载。
-install -d -m 0755 /data/mnt
+# 必须预建：nas-privd 的 ReadWritePaths 依赖它存在，缺失会导致 226/NAMESPACE。
+install -d -o root -g root -m 0755 /data/mnt
 install -m 0755 "$project/target/release/nasd" "$project/target/release/nas-privd" "$bin_dir/"
 rm -rf "${web_dir:?}"/*
 cp -a "$project/crates/nas-web/dist/." "$web_dir/"
