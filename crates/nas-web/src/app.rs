@@ -3790,7 +3790,28 @@ impl Render for Prototype {
                     .as_ref()
                     .map(|confirm| self.render_danger_confirm(confirm)),
             );
-        shell::layout(window, self.route.title(), &self.server, navigation, page).into_any_element()
+        // 各页的右上角主动作：目前只有存储页有「刷新」。
+        let header_action = match self.route {
+            Route::Storage => Some(
+                row_button(
+                    "storage-reload".to_owned(),
+                    "刷新".to_owned(),
+                    RowActionKind::StorageReload,
+                )
+                .child(icons::nav_icon(Icon::Storage, theme::v3().t2, 0.78))
+                .into_any_element(),
+            ),
+            _ => None,
+        };
+        shell::layout(
+            window,
+            self.route.title(),
+            &self.server,
+            header_action,
+            navigation,
+            page,
+        )
+        .into_any_element()
     }
 }
 
@@ -4886,30 +4907,8 @@ impl Prototype {
                                 neon::Tone::Cyan
                             },
                         ))
-                        .child(
-                            // 容量保留数字滚动动画，字体用等宽风格。
-                            div()
-                                .font(gpui::Font {
-                                    family: "IBM Plex Sans".into(),
-                                    ..Default::default()
-                                })
-                                .text_size(px(theme::V3_FS_13))
-                                .text_color(rgb(p.t2))
-                                .child(motion::animated_bytes(
-                                    &format!("disk-size-{}", disk.name),
-                                    disk.size_bytes,
-                                )),
-                        )
-                        .when(disk.bus.is_some(), |row| {
-                            row.child(div().text_sm().text_color(rgb(shell::muted())).child(
-                                format!(
-                                    "接口 {}",
-                                    disk.bus.clone().unwrap_or_default().to_uppercase()
-                                ),
-                            ))
-                        })
                         .when(disk.removable, |row| {
-                            row.child(div().text_sm().child("可移动"))
+                            row.child(neon::pill("可移动", neon::Tone::Amber))
                         })
                         .child(
                             row_button(
@@ -4936,15 +4935,48 @@ impl Prototype {
                         ),
                 )
                 .child(
-                    // 序列号用等宽字体，视觉上更像硬件标识。
-                    neon::mono(
-                        format!(
-                            "SN {}",
-                            disk.serial.clone().unwrap_or_else(|| "未知".to_owned())
-                        ),
-                        theme::V3_FS_12,
-                        p.t3,
-                    ),
+                    // 硬件标识行：序列号 · 容量 · 接口，用等宽字体。
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.))
+                        .text_size(px(theme::V3_FS_12))
+                        .text_color(rgb(p.t3))
+                        .child(neon::mono(
+                            format!(
+                                "序列号 {}",
+                                disk.serial.clone().unwrap_or_else(|| "未知".to_owned())
+                            ),
+                            theme::V3_FS_12,
+                            p.t3,
+                        ))
+                        .child("·")
+                        .child(
+                            div()
+                                .font(gpui::Font {
+                                    family: "IBM Plex Sans".into(),
+                                    ..Default::default()
+                                })
+                                .text_size(px(theme::V3_FS_12))
+                                .text_color(rgb(p.t3))
+                                .child(motion::animated_bytes(
+                                    &format!("disk-size-{}", disk.name),
+                                    disk.size_bytes,
+                                )),
+                        )
+                        .when(disk.bus.is_some(), |row| {
+                            row.child("·").child(
+                                div()
+                                    .text_size(px(theme::V3_FS_12))
+                                    .text_color(rgb(p.t3))
+                                    .child(format!(
+                                        "接口 {}",
+                                        disk.bus.clone().unwrap_or_default().to_uppercase()
+                                    )),
+                            )
+                        }),
                 )
                 // 内嵌 SMART 健康（有缓存才显示；未查询时只留按钮）。
                 .when_some(self.storage_smart.get(&disk.name), |card, health| {
@@ -5034,57 +5066,52 @@ impl Prototype {
                     .clone()
                     .unwrap_or_else(|| "未识别文件系统".to_owned());
                 let uuid = part.uuid.clone().unwrap_or_else(|| "无 UUID".to_owned());
-                let mount = part
+                // 严格两行：第一行只放「分区名 · 容量」；
+                // 第二行放「fs · UUID · 挂载点 · 状态」，小字次要色，扫读快。
+                let mount_label = part
                     .mount_point
                     .clone()
                     .unwrap_or_else(|| "未挂载".to_owned());
-                // 两行布局：第一行分区名+容量，第二行明细（用 · 分段，不再靠空格硬隔）。
+                let status_label = match &part.mount_point {
+                    Some(mounted) if mounted.starts_with(nas_protocol::privd::MOUNT_ROOT) => {
+                        "受控挂载"
+                    }
+                    Some(_) => "系统挂载",
+                    None => "未挂载",
+                };
                 let mut row = div()
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap_1()
+                    .gap(px(3.))
                     .py(px(theme::V3_SPACE_2))
                     .child(
                         div()
-                            .w_full()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_size(px(theme::V3_FS_13))
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .text_color(rgb(p.t1))
-                                    .child(format!(
-                                        "分区 {} · {}",
-                                        part.name,
-                                        Self::format_size(part.size_bytes)
-                                    )),
-                            )
-                            .child(neon::pill(filesystem.clone(), neon::Tone::Cyan))
-                            .child(
-                                div()
-                                    .text_size(px(theme::V3_FS_12))
-                                    .text_color(rgb(p.t2))
-                                    .child(format!("挂载点 {mount}")),
-                            ),
+                            .text_size(px(theme::V3_FS_13))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(rgb(p.t1))
+                            .child(format!(
+                                "分区 {} · {}",
+                                part.name,
+                                Self::format_size(part.size_bytes)
+                            )),
                     )
                     .child(
-                        // 第二行：UUID 与分区状态，小字弱色。
                         div()
                             .w_full()
                             .flex()
                             .flex_wrap()
                             .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_size(px(theme::V3_FS_12))
-                                    .text_color(rgb(p.t3))
-                                    .child(format!("UUID {uuid}")),
-                            ),
+                            .gap(px(6.))
+                            .text_size(px(theme::V3_FS_12))
+                            .text_color(rgb(p.t3))
+                            .child(filesystem.clone())
+                            .child("·")
+                            .child(uuid.clone())
+                            .child("·")
+                            .child(mount_label)
+                            .child("·")
+                            .child(status_label),
                     );
                 match &part.mount_point {
                     Some(mounted) if mounted.starts_with(nas_protocol::privd::MOUNT_ROOT) => {
@@ -5094,12 +5121,8 @@ impl Prototype {
                             RowActionKind::StorageUnmountAsk(mounted.clone()),
                         ));
                     }
-                    Some(_) => {
-                        row = row.child(neon::pill(
-                            "系统挂载（不在存储中心管理）",
-                            neon::Tone::Muted,
-                        ));
-                    }
+                    // 状态已在第二行文字里，这里不再重复。
+                    Some(_) => {}
                     None => {
                         if admin {
                             row = row.child(row_button(
@@ -5305,31 +5328,13 @@ impl Prototype {
             .flex()
             .flex_col()
             .gap(px(20.))
-            // 说明与刷新按钮同一行：说明占满左侧，按钮贴右，不再孤立悬空。
+            // 说明文字（刷新按钮已移到标题行右上角）。
             .child(
                 div()
                     .w_full()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(240.))
-                            .text_size(px(theme::V3_FS_13))
-                            .text_color(rgb(p.t2))
-                            .child(STORAGE_DESCRIPTION),
-                    )
-                    .child(
-                        row_button(
-                            "storage-reload".to_owned(),
-                            "刷新".to_owned(),
-                            RowActionKind::StorageReload,
-                        )
-                        .child(icons::nav_icon(Icon::Storage, p.t2, 0.78)),
-                    ),
+                    .text_size(px(theme::V3_FS_13))
+                    .text_color(rgb(p.t2))
+                    .child(STORAGE_DESCRIPTION),
             )
             .children(
                 self.storage_note

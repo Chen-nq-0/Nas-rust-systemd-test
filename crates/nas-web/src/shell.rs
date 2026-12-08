@@ -150,6 +150,7 @@ pub(super) fn layout(
     window: &Window,
     title: &'static str,
     status: &ServerStatus,
+    header_action: Option<gpui::AnyElement>,
     navigation: impl IntoElement,
     page: impl IntoElement,
 ) -> impl IntoElement {
@@ -203,9 +204,21 @@ pub(super) fn layout(
                         ServerStatus::Unavailable => neon::Tone::Red,
                         _ => neon::Tone::Muted,
                     },
-                )),
+                ))
+                // 页面主动作贴右上角（如「刷新」），符合常规后台操作习惯。
+                .children(
+                    header_action
+                        .map(|action| div().ml_auto().flex().items_center().gap_2().child(action)),
+                ),
         )
-        .child(div().w_full().max_w(px(1200.)).child(page));
+        // 内容占满可用宽度，内部再限 1200 并居中，避免右侧大片空白。
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .justify_center()
+                .child(div().w_full().max_w(px(1200.)).child(page)),
+        );
     let p = theme::v3();
     div()
         .id("prototype")

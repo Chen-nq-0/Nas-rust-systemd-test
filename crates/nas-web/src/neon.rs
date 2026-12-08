@@ -343,8 +343,10 @@ pub(crate) fn status_pill(label: impl Into<String>, tone: Tone) -> Div {
 ///
 /// `tone` 由占比决定（<70% 青、<90% 琥珀、否则红），`percent` 取值 0..=100。
 pub(crate) fn capacity_bar(percent: f64, tone: Tone) -> Div {
-    // 极低占用也保留 2% 的可视宽度，让「有一点点占用」看得见。
-    let ratio = ((percent / 100.0).clamp(0.0, 1.0) as f32).max(0.02);
+    // 0% 时只留完整灰色轨道（表达「这里有个进度条但没用」）；
+    // 非 0% 时给至少 2% 的可视宽度，避免极低占用缩成一个点看不见。
+    let raw = (percent / 100.0).clamp(0.0, 1.0) as f32;
+    let ratio = if raw <= 0.0 { 0.0 } else { raw.max(0.02) };
     let p = theme::v3();
     // 填充用两色渐变（深色版本 -> 亮色版本），并按语义色发同色光。
     let (from, to, glow) = match tone {
