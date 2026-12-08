@@ -1,13 +1,16 @@
 # M4–M8 部署与回滚清单（待授权执行）
 
-范围：把正式服务从 M3（`a0573b4`）升级到包含 M4 文件中心、M5 存储中心、M6 用户/共享与 M8 网络中心的版本（M7 已取消）。
+范围：把正式服务从当前构建（M4–M6 + M8 只读块，数据库迁移版本 6）升级到包含 M8 全部网络中心与 M9 产品化层的版本（M7 已取消）。
 本清单只描述步骤，**未执行**；所有 root 操作需要用户明确授权。
 
 ## 1. 前置检查
 
 - [ ] 用户批准本次部署与维护窗口。
 - [ ] M6 已在 NAS 实测（Samba 4.25.1、migration `0006_shares.sql`、受管账号与 ACL）；部署时必须执行迁移并安装 samba。
-- [ ] 记录当前版本：`systemctl show nasd.service -p ActiveState -p ExecStart`，确认仍为 `a0573b4`。
+- [ ] 记录当前版本：`systemctl show nasd.service -p ActiveState -p ExecStart`、
+      `sha256sum /usr/lib/rust-nas/nasd /usr/lib/rust-nas/nas-privd`、前端 wasm 文件名与
+      `curl /api/v1/openapi.json` 的路径列表；基线应包含 `/network/overview`，不含 `/network/networkd`。
+      若与 2026-12-08 15:10 记录不一致，先停止并报告差异。
 - [ ] 确认工作区干净且 `origin/main` 等于批准部署的提交：`git status --porcelain`、`git log --oneline -1`。
 - [ ] 重新构建并记录摘要（不要在部署时使用来历不明的二进制）：
       `mise run check && mise run release`，保存 `sha256sum target/release/nasd target/release/nas-privd`
@@ -104,7 +107,7 @@ sudo systemctl start nas-privd nasd
       只有在数据库损坏时才恢复 `$backup/nasd.sqlite3`，并明确告知会丢失升级后的会话与审计。
 - [ ] `/data/files` 与 `/data/mnt` 保留：前者是用户数据，后者是挂载根目录。
       仅当 `/data/mnt` 下没有挂载时才可删除。
-- [ ] 回滚后核对 `/usr/lib/rust-nas` 摘要等于备份记录，wasm 文件名回到 `nas-web-9142318dfef76c61`。
+- [ ] 回滚后核对 `/usr/lib/rust-nas` 摘要等于备份记录，wasm 文件名回到备份中的版本（当前基线为 `nas-web-983f0cf64cf59005_bg.wasm`）。
 - [ ] `curl /api/v1/health` 200，登录与概览页正常。
 
 ## 6. 回滚触发条件
